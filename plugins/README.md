@@ -5,14 +5,15 @@
 
 ```
 DSH ──► plugins/（本目录） ──TCP 5556──► bridge（Fabric mod，MC 客户端内）
-        聊天唤醒 / 态势观察 / 空闲自主
+        会话级配置 / 聊天唤醒 / 态势观察 / 空闲自主 / 按会话动态挂载 MCP
 ```
 
 ## 里面有什么
 
 | 目录 | 是什么 |
 | --- | --- |
-| `dsh-mc-chat-watch/` | 盯 MC 游戏内聊天 → 把话投进绑定的 DSH 会话叫醒 agent；另含「游戏态势」与「空闲自主」两套叫醒引擎；所有开关在 DSH 设置页「Minecraft 陪玩」里改 |
+| `dsh-mc-chat-watch/` | 盯 MC 游戏内聊天 → 把话投进本会话叫醒 agent（忙时改为在 MC 工具结果里注入 `game_info`）；另含「游戏态势」「空闲自主」「受伤回应/自动反击」；**所有开关在会话顶部「陪玩」tab 里改**（会话级配置） |
+| `dsh-mc-preset/` | 两个 MC agent 预设（`mc-companion` / `mc-solo`）+ skills + 安装脚本 |
 
 ## 它在 DSH 里怎么挂上
 
@@ -45,7 +46,7 @@ Copy-Item <REPO>\plugins\dsh-mc-chat-watch\* "<DSH 实际加载目录>\" -Force
 ## 改完怎么装载
 
 - 改 `index.js` / `cordis.patch.yml` → **重启 DSH**（Host 半边没有热重载）；
-- 自检：看 `<DSH_HOME>/mc-chat-watch/watch.log` 里有没有 `[apply] …` 那几行自检；
+- 自检：看 `<DSH_HOME>/mc-chat-watch/plugin.log`（配置存储 / MCP 挂载）和 `sessions/<sessionId>/watch.log`（引擎日志）；
 - 离线自检（不碰真 MC / 真 DSH）：工作区里的 `工具\测插件命令.mjs`。
 
 ## 红线
@@ -54,5 +55,4 @@ Copy-Item <REPO>\plugins\dsh-mc-chat-watch\* "<DSH 实际加载目录>\" -Force
    （同 `../AGENTS.md` 的发布边界）。
 2. **不要为了插件方便去改 `bridge/` 或 `src/` 的契约** —— 命令名、事件字段这些是三段之间的接口，
    改之前先读 `../DSH-READHERE.md`。
-3. **插件的开关全在 DSH 设置页**（设置 → Minecraft 陪玩），游戏里发 `自主关` 之类的文字
-   现在就是普通聊天，会正常投给 agent。`唤醒会话` 例外 —— 那是 bridge 侧的命令，仍然有效。
+3. **插件的开关全在会话顶部「陪玩」tab**（会话级配置），游戏里发 `自主关` 之类的文字现在就是普通聊天，会正常投给 agent。

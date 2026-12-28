@@ -5,10 +5,10 @@
  * 做法：读 templates/*.patch.yml.tpl → 替换成本机路径 → 幂等合并进
  *       $DSH_HOME/profiles/<profile>/cordis.patch.yml。
  *
- * 为什么要有这个脚本：preset 定义里必须写死 venv python、wrapper、skills 目录的
- * **绝对路径**，而这三样在不同机器上都不一样。让用户手工改三处路径再手工插入
- * YAML，既容易漏也容易把缩进改坏（我见过一次拼坏导致 DSH 启动直接崩）。所以
- * 这里统一探测、统一替换、统一校验。
+ * 为什么要有这个脚本：preset 定义里要写死 skills 目录的**绝对路径**，而每台机器
+ * 都不一样；同时 MCP 由 dsh-mc-chat-watch 按会话动态挂载，需要把 venv python /
+ * wrapper 路径写进 $DSH_HOME/mc-chat-watch/launch.json。让用户手工改路径再手工
+ * 插入 YAML，既容易漏也容易把缩进改坏。所以这里统一探测、统一替换、统一校验。
  *
  * 用法：
  *   node plugins/dsh-mc-preset/install.mjs                 自动探测 + 装到 web profile
