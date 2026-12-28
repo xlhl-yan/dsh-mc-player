@@ -1024,7 +1024,7 @@ function createRuntime(ctx, sessionId, cfg) {
 
   say(
     `[apply] 聊天监听起来了：${cfg.host}:${cfg.port} 每 ${cfg.tickSeconds}s 一次；` +
-      `只关注 ${cfg.includeSenders.length ? cfg.includeSenders.join('/') : '所有人'}（AI 自己说的始终忽略）`,
+      `队友白名单与账号见会话顶部「陪玩」tab（AI 自己说的始终忽略）`,
   );
   const stop = every(tick, cfg.tickSeconds * 1000);
 
@@ -2151,7 +2151,7 @@ function createRuntime(ctx, sessionId, cfg) {
       `[apply] 空闲自主：${A.enabled ? '开' : '关'}；` +
         `每 ${A.tickSeconds}s 看一次，闲 ${A.idleSeconds}s 交一次，` +
         `间隔>=${A.minGapSeconds}s，上限 ${A.maxPerHour} 次/小时；` +
-        `开关与节奏都在 DSH 设置 → Minecraft 陪玩 里改`,
+        `开关与节奏都在会话顶部「陪玩」tab 里改`,
     );
   }
 

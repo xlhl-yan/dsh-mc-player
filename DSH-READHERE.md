@@ -17,7 +17,7 @@
 | **Minecraft + Fabric Loader** | bridge 面向 **26.2** | 客户端侧运行环境 |
 | **Baritone（Fabric 版）** | 就用仓库里的 `bridge/libs/baritone-api-fabric-1.15.0-9-gd93f1582.jar` | **bridge 是 Baritone 的桥，没有它必崩**。这个 jar **一个文件两用**：既是编译期依赖，**也是要装进 mods 的本体** —— 别去别处下别的版本，bridge 对它是**精确匹配**（`=1.15.0-9-gd93f1582`），下错版本启动就报 `Incompatible mods found` |
 | **Fabric API** | 与 MC 版本匹配 | 事件 API 依赖 |
-| **DSH 侧插件** | 随本仓库 `plugins/` 提供 | 盯游戏内聊天、叫醒 agent（少了它就只有工具面、没有陪玩 —— 见 §3.7）|
+| **DSH 侧插件** | 随本仓库 `plugins/` 提供 | 盯游戏内聊天、会话级配置、按会话动态挂载 MCP、叫醒/注入信息（少了它就没有陪玩 —— 见 §3.7）|
 
 **先跑这几条确认：**
 
@@ -73,7 +73,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh\profiles" -Directory | Select-Object -Expan
 Set-Location <REPO>
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q      # 应当全绿（本仓库当前 2724 passed, 1 skipped）
+.\.venv\Scripts\python.exe -m pytest -q      # 应当全绿（本仓库当前 3434 passed, 1 skipped）
 ```
 
 **验收**：pytest 没有 failed。
@@ -145,7 +145,7 @@ JVM 参数控制端口，**不要改源码默认值再编译**：
 
 > **`-Dmcp.port` 不用配。** 那是 bridge 内置的一套 Java 原生 MCP 服务器（WebSocket，
 > 默认 5557），**不参与当前链路** —— DSH 走的是 `stdio → Python 包装层 → 裸 TCP 5556`，
-> 工具面 106 个；内置那套只有 59 个。想彻底消掉那个没人连的端口就加 `-Dmcp.enabled=false`。
+> 工具面 109 个；内置那套只有 59 个。想彻底消掉那个没人连的端口就加 `-Dmcp.enabled=false`。
 
 **验收**（启动后，AI 客户端连上世界时）：
 
@@ -172,36 +172,23 @@ netstat -ano | Select-String ":5556|:5559"
 <VENV>\Scripts\python.exe <REPO>\scripts\mcp_stdio_wrapper.py --help
 ```
 
-### 3.6 写进 DSH 的配置
+### 3.6 MCP 连接：由插件按会话动态挂载（不用手工写）
 
-编辑 `<DSH_HOME>\profiles\<profile>\cordis.patch.yml`，加一段 `insert`：
+现在**不需要**在 `cordis.patch.yml` 里手工插 `mcp-baritone`，preset 里也不再静态挂它 ——
+MCP 由 `dsh-mc-chat-watch` 插件在会话打开（`agent/created`）时，为启用了 MC 陪玩的会话
+在该 agent 的 scope 下动态挂载 `@deepseek-ai/dsh-mcp-client`，`--port` 用该会话配置的端口。
+这样每个会话可以连不同的客户端（多 AI 共玩）。
 
-```yaml
-- insert:
-    - id: mcp-baritone
-      name: "@deepseek-ai/dsh-mcp-client"
-      config:
-        serverName: baritone
-        transport: stdio
-        command: '<VENV>\Scripts\python.exe'
-        args:
-          - '<REPO>\scripts\mcp_stdio_wrapper.py'
-          - "--host"
-          - "localhost"
-          - "--port"
-          - "5556"          # ← AI 客户端的 bridge 端口
-        toolCallTimeoutMs: 120000
-```
+需要准备的东西：
 
-**要点**：
+1. 插件运行版目录下建依赖 junction：`<插件目录>\node_modules\@deepseek-ai\dsh-mcp-client`
+   → `<DSH 安装目录>\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai\dsh-mcp-client`
+   （DSH 内置包；插件动态挂载 MCP 时 import 它）
+2. `$DSH_HOME/mc-chat-watch/launch.json`：记录 python / wrapper 路径，install.mjs 会自动写（§3.8）；
+   也可在 cordis config 里配 `mcpPython` / `mcpWrapper`
+3. 重启 DSH，然后在会话顶部「陪玩」tab 里启用并点「重连」
 
-1. `name` 必须是 DSH **内置**的 `@deepseek-ai/dsh-mcp-client` —— 它不需要装进 profile 的
-   `dependencies`，**只写这条 patch 即可**（把它当普通 npm 包装进 dependencies 是错的）。
-2. 必须用 **`- insert:`** 包裹。不带 `insert` 的 patch 行如果 id 匹配不到已有条目，
-   DSH 会**静默跳过**（只 warn），表现为"配置写了但完全没生效"。
-3. `toolCallTimeoutMs` 建议 ≥ 120000：Python 侧有些工具内部会轮询等待。
-
-**然后重启 DSH。**
+> ⚠️ 没在「陪玩」tab 启用并重连的会话没有 `mcp__baritone__*` 工具。
 
 ### 3.7 装 DSH 侧的配套插件
 
@@ -210,31 +197,27 @@ bridge 只负责"看"和"动"，**叫醒 agent** 这件事由 DSH 侧插件做�
 少了它就只有"工具面"、没有"陪玩"。
 
 1. 把插件目录拷到 DSH 能长期访问的位置（例如 `E:\dsh-plugins\dsh-mc-chat-watch`）；
-2. 在 `<DSH_HOME>\profiles\<profile>\package.json` 里补**两处**：`dependencies` 加
+2. 给插件运行版目录建依赖 junction：`<插件目录>\node_modules\@deepseek-ai\dsh-mcp-client` →
+   `<DSH 安装目录>\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai\dsh-mcp-client`（见 §3.6）；
+3. 在 `<DSH_HOME>\profiles\<profile>\package.json` 里补**两处**：`dependencies` 加
    `"dsh-mc-chat-watch": "link:<插件目录>"`，**并且** `dsh.profile.bundles` 数组里加上
    `dsh-mc-chat-watch`；
-3. 重启 DSH。
+4. 重启 DSH。
 
 > ⚠️ **`dependencies` ≠ 装载。** 只在 dependencies 里写了、bundles 里漏了，插件会被完全跳过，
 > 日志里连 `[apply]` 都不出现（本项目真踩过）。
 
-**验收**：`<DSH_HOME>\mc-chat-watch\watch.log` 里出现
+**验收**：在会话顶部「陪玩」tab 里启用并点「重连」后，看两份日志：
 
-```
-[apply] 聊天监听起来了：127.0.0.1:5556 每 3s 一次；只关注 所有人（AI 自己说的始终忽略）
-[apply] 空闲自主：开；… 开关与节奏都在 DSH 设置 → Minecraft 陪玩 里改
-[ws] 已连接 ws://127.0.0.1:5559，订阅 damage/chat（这两个类型改由推送驱动）
-```
+- `<DSH_HOME>\mc-chat-watch\plugin.log`：出现 `[mcp] 会话 session-… 已挂载 baritone（端口 5556）`
+- `<DSH_HOME>\mc-chat-watch\sessions\<sessionId>\watch.log`：出现 `[apply] 聊天监听起来了：…`、`[apply] 空闲自主：…`、`[ws] 已连接 …`（开了事件推送才有 `[ws]`）
 
-最后一行只在开了事件推送时出现。没开的话不会有 `[ws]`，`damage`/`chat` 走轮询 —— 正常。
+`damage`/`chat` 没开 WS 时走轮询 —— 正常。
 
-### 3.8 装 MC 预设（推荐：工具面按需加载）
+### 3.8 装 MC 预设（两个预设 + 会话级配置）
 
-3.6 是把 `mcp-baritone` **全局**插进 profile —— 于是每个会话都挂 106 个 MC 工具，
-不管它玩不玩 MC。写代码的会话也被塞了一整套游戏工具，白占 token，还容易分心。
-
-更干净的做法是用 **DSH 的 agent preset（预设模式）**：把「人格 + MC 工具 + 技能」打包成
-一个预设，新建会话时选它，**只有那些会话**才有 MC 工具。
+MC 工具**不在全局挂载，也不在 preset 里静态挂**；preset 只提供人格、skills 和工具面声明，
+MCP 连接由 `dsh-mc-chat-watch` 在会话打开时按会话动态挂载（见 §3.6）。
 
 本仓库自带现成的：`<REPO>\plugins\dsh-mc-preset`，两个预设：
 
@@ -253,7 +236,8 @@ node <REPO>/plugins/dsh-mc-preset/install.mjs
 
 脚本会：探测本机 venv / wrapper / skills 三个绝对路径 → 替换模板占位符 → 幂等合并进
 `<DSH_HOME>\profiles\<profile>\cordis.patch.yml`（带 `# === MC agent presets BEGIN ===`
-标记，重复跑只替换自己那段）→ 用 DSH 同一套 YAML schema 校验结构 → 备份后写入。
+标记，重复跑只替换自己那段）→ 用 DSH 同一套 YAML schema 校验结构 → 备份后写入，
+并写 `$DSH_HOME/mc-chat-watch/launch.json`（python / wrapper 路径，供插件动态挂载 MCP 用）。
 **装完重启 DSH。**
 
 常用参数：`--dry-run`（只看不写）、`--profile desktop`、`--port 5557`、
@@ -270,11 +254,9 @@ desktop 可能没有：
     selectedDefault: standard
 ```
 
-**装完记得把 3.6 那段全局的 `mcp-baritone` 删掉** —— 否则全局挂一份、预设里又挂一份，
-而且"只有选了预设才有"这个设计就失效了。
-
 > ⚠️ **没选预设的会话看不到 MC 工具**，即使被 `dsh-mc-chat-watch` 叫醒也操作不了游戏。
 > 所以陪玩/单人会话**必须选预设**。
+> ⚠️ 选了预设但**没在「陪玩」tab 里启用并点「重连」**的会话，也没有 `mcp__baritone__*` 工具。
 
 **验证装得对不对（不必启动 DSH）**：
 
@@ -286,7 +268,6 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 比启动试错快得多。
 
 细节、模板结构、排错表见 `<REPO>\plugins\dsh-mc-preset\README.md`。
-
 ---
 
 ## 4. 验收清单（逐项打勾）
@@ -296,12 +277,13 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 | 1 | Python 测试 | `<VENV>\Scripts\python.exe -m pytest -q` | 全绿 |
 | 2 | bridge jar | `Test-Path <REPO>\bridge\build\libs\baritone-api-bridge-1.0.40.jar` | True |
 | 3 | 端口分离 | `netstat -ano \| Select-String ":5556"` | **只有 AI 客户端**在 LISTENING |
-| 4 | MCP 已接入 | 在 DSH 里列出工具 | 出现 `mcp__baritone__*`，约 **106** 个 |
+| 4 | MCP 已接入 | 会话「陪玩」tab 启用 + 绑定端口 + 点「重连」后列出工具 | 出现 `mcp__baritone__*`，约 **109** 个 |
 | 5 | 能读游戏状态 | 调 `mcp__baritone__snapshot` | 返回坐标 / 血量 / 维度 |
 | 6 | 能说话 | 调 `mcp__baritone__say`（参数 `message`）| 游戏聊天栏出现该句 |
 | 7 | 能听玩家说话 | 在游戏里打一句话，再读聊天事件 | 能读到该句（带玩家名）|
 | 8 | 会动 | 调 `mcp__baritone__goal_coordinates` | 角色开始寻路 |
 | 9 | 能看见画面 | 调 `mcp__baritone__screenshot`，再用图片工具读返回的 `path` | 看到真实的游戏画面 |
+| 10 | 会话级配置 | 打开会话顶部「陪玩」tab | 看到「游戏实例绑定 / 队友 / 账号 / 节奏 / 态势播报 / 空闲自主 / 受伤回应」，保存后点「重连」生效 |
 
 **第 5～9 项任一失败，直接跳到 §6。**
 
@@ -313,28 +295,40 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 
 - AI 说话：`mcp__baritone__say`（**这是唯一该用的说话工具**）
   - 不要用 `run_command` 说话 —— 那条路会把文本当命令处理
-- 听玩家说话：读聊天事件（`get_events`，`type=chat`）
+- 听玩家说话：由 `dsh-mc-chat-watch` 投递/注入（见 §5.2）；一般不用自己拉 `get_events`
 
 ### 5.2 游戏事件投给哪个会话
 
-在 **DSH 设置 → Minecraft 陪玩 → 投递目标 → 固定会话 ID** 里填 `session-xxxxxxxx-…`。
+**会话级配置**：每个会话在顶部「陪玩」tab 里绑定自己的客户端（端口 / 账号 / 队友），
+游戏消息**只投给这个会话自己** —— 不再有全局 `sessionId`。
 
-- 填了就是**零推测**：游戏消息只会投给这一个会话
-- 换窗口后要来这里改（会话 ID 跟着窗口走）
-- <kbd>游戏内命令已移除</kbd>：以前那套「唤醒会话 `<id>`」聊天命令在 2026-10-22 整批删掉了，
-  连同 `*-switch.txt` / `tuning.json` 那套运行时覆盖文件。现在**设置页是唯一真源**。
+- 配置存 `<DSH_HOME>\mc-chat-watch\sessions.json`；**保存只落盘，点「重连」生效**
+- 一个会话独占一个客户端（端口）；多开 MC 客户端时每个会话绑定不同的端口
+- 没启用 / 没点重连的会话不会被叫醒，也不会挂载 MC 工具
+- 队友卡片是接收白名单：只有账号卡片的 `playerName`（老大）和队友卡片里配置过的发送者才会被接收；
+  其余发送者消息丢弃。AI 队友标 `【昵称-模型名】`，老大标 `【昵称-老大】`
+- 纯 AI 对话最大深度 `aiChatMaxDepth`（默认 0 不限制）：每条收到的队友 AI 消息计 1 条，
+  达到上限后不再投递；人类发言清零
+- 会话忙时默认 `busyDelivery=inject`：不再 steer，信息暂存并在下一次 MC 工具结果里以 `game_info` 注入；
+  可改成 `steer`（旧行为）。详见 `docs/busy-game-info.md`
 
 **硬限制**：DSH 只能把消息投给**当下开着的**会话窗口；会话关了就投不进去 ——
 插件会拒绝投递并记一条 `失败(会话不在活跃列表)`，**不会**退化成"猜一个最近活跃的会话"（那会串台）。
 
-### 5.3 聊天过滤：只关注某些人
+### 5.3 聊天白名单与多 AI 标注
 
-同一页的 **账号 → 只关注这些人**：
+在会话顶部「陪玩」tab 的 **队友** 卡片里配置（会话级）：
 
-- **留空**（默认）= 谁说话都投递
-- 填了就**只放行名单里的人**（逗号或空格分隔），连没有发送者的系统消息也挡掉
-- **AI 自己说的话永远不投递** —— 这条写在代码里，不开放配置：名单填成自己会变成
-  「自己说一句 → 被投递 → 又醒一次 → 又说一句」的无限循环
+| 列 | 说明 |
+| --- | --- |
+| 是否 AI | 是 = 该发送者是 AI 队友，必须填模型名；否 = 其他人类玩家（模型名可空） |
+| 游戏内昵称 | 和聊天事件的 sender 匹配（忽略大小写） |
+| 模型名称 | AI 队友必填；投递时标注成 `【昵称-模型名】` |
+
+- 账号卡片里的 `playerName`（老大）自动接收，标注 `【昵称-老大】`，不需要再在队友卡片里配一遍
+- **没配置的发送者消息直接丢弃**（记一条 `[chat] 丢弃未在账号/队友名单里的发送者` 日志）
+- AI 自己的话（`aiAccount`）永远不投递 —— 防自激，不开放配置
+- 多个 AI 互相回复时用 `aiChatMaxDepth` 限制纯 AI 对话轮数（0 = 不限制）
 
 ### 5.4 长任务的正确用法
 
@@ -343,6 +337,7 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 - **数量 ≤ 5**：工具会盯到挖满再返回（内部轮询上限 90 秒，**小于** `toolCallTimeoutMs`）
 - **数量 > 5**：只负责启动，立刻返回，由调用方轮询背包进度
 - **超时会自动 `cancel`** —— 这是刻意的，避免残留的 Baritone 任务把角色拖着到处跑
+- 卡死脱困用 `escape_stuck`：找最近木头 → `mine_quantity` 砍树 → 只认 `block_break` 事件或背包木头增加 → `cancel` 并返回 `{脱困成功: true}`；超时也 `cancel`
 
 ### 5.5 agent 的行为定义在哪
 
@@ -374,7 +369,10 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 
 | 症状 | 最可能的原因 | 处置 |
 | --- | --- | --- |
-| **DSH 里根本没有 `mcp__baritone__*` 工具** | patch 没生效 / wrapper 没起 | ① 确认用了 `- insert:`；② 确认 `command` 指向的 python 路径真实存在；③ 重启 DSH 后看有没有 wrapper 进程（`Get-CimInstance Win32_Process -Filter "Name='python.exe'" \| ? CommandLine -match mcp_stdio`）|
+| **DSH 里根本没有 `mcp__baritone__*` 工具** | 会话没在「陪玩」tab 启用/没点重连 / 预设没装 / launch.json 缺路径 | ① 确认会话选了 MC 预设（§3.8）；② 打开会话顶部「陪玩」tab → 启用 → 绑定端口 → 点「重连」；③ 看 `plugin.log` 有没有 `[mcp] … 已挂载 baritone`；④ 确认 `$DSH_HOME\mc-chat-watch\launch.json` 里 python/wrapper 路径存在 |
+| **多 AI 互相聊个不停** | 没有限制纯 AI 对话轮数 | 在会话「陪玩」tab →「节奏」→ AI 对话最大深度（`aiChatMaxDepth`）设一个值（0 = 不限制） |
+| **忙时 steer 卡顿/页面乱** | `busyDelivery` 还是 `steer` | 会话「陪玩」tab →「节奏」→ 忙时投递方式选「命令注入」（默认就是） |
+| **角色卡死不动** | 寻路失败/被卡住 | 调 `mcp__baritone__escape_stuck`（找最近木头砍 → 确认 block_break/背包木头增加 → 取消） |
 | **工具存在但全部超时/报连接错** | 端口不对 / 两个客户端抢同一端口 | `netstat` 看 5556 是否 LISTENING；确认 AI 客户端带了 `-Dbaritone.bridge.port=5556` |
 | **一遇中文就崩或乱码** | 用了未打补丁的上游代码 | 本仓库已修（GB18030 解码）——确认你用的是本分支代码 |
 | **收到不到玩家聊天** | 只注册了 GAME 频道 | 本仓库已修（补注册 `ClientReceiveMessages.CHAT`）——确认用本分支代码 |
@@ -420,7 +418,8 @@ node <DSH>\lib\bin.js --profile web --dump-config | grep -A3 "id: preset-mc"
 - `README.md` —— 本 fork 的定位、改了什么、工具速查
 - `plugins/dsh-mc-preset/` —— **agent 的行为定义**：两个预设的 persona + 三个 skills（见 §5.5、§3.8）
 - `plugins/README.md` —— **DSH 侧配套插件**：是什么、怎么挂进 profile、红线
-- `plugins/dsh-mc-chat-watch/README.md` —— 那个插件自己的说明书（设置页怎么用、配置项、为什么不用 DSH 的 settings 服务）
+- `plugins/dsh-mc-chat-watch/README.md` —— 那个插件自己的说明书（会话顶部「陪玩」tab 怎么用、会话级配置项、动态挂载 MCP）
+- `docs/busy-game-info.md` —— 忙时游戏信息注入（game_info）设计文档
 - `AGENTS.md` —— 本仓库的工作约定与发布边界（**动代码前先读**）
 - `docs/architecture.md` —— 上游的组件与证据边界
 - `tests/functional/README.md` —— live 测试的分类与安全须知
