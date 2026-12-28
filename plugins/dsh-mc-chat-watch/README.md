@@ -65,7 +65,20 @@ DSH 插件：盯住 Minecraft（AI 角色所在那个客户端）的游戏内聊
 
 ---
 
-## 四、投递目标 = 本会话自身
+## 四、忙时注入（game_info）
+
+会话**忙**时（agent 正在运行），游戏信息不再 steer，而是暂存到该会话的 pending 队列；
+下一次 agent 调用任意 `mcp__baritone__*` 工具时，插件在 `tools/post-execute` 钩子里把 pending 拼成
+`game_info`（态势 / 聊天 / 事件）写进工具结果的 JSON。
+
+- `busyDelivery`：`inject`（默认，命令注入）/ `steer`（旧行为）
+- 闲时仍走原来的 steer/followup 唤醒
+- 会话转闲时若 pending 仍未消费，兜底补投一条 `<game_info>` 消息
+- 受伤回应：`hurtResponse` 开关；自动反击：`autoCounter` 开关（同步到 bridge 的 combat_mode）
+
+---
+
+## 五、投递目标 = 本会话自身
 
 会话级配置之后不再有全局 `sessionId`：每个会话的运行时只把游戏消息投给自己（`deliverToSession(…, sessionId)`）。
 没有配置或未启用的会话不会被叫醒，也不会挂载 MC 工具。
@@ -74,7 +87,7 @@ DSH 插件：盯住 Minecraft（AI 角色所在那个客户端）的游戏内聊
 
 ---
 
-## 五、日志与自检
+## 六、日志与自检
 
 - 插件全局日志：`<DSH_HOME>/mc-chat-watch/plugin.log`（配置存储、MCP 挂载、运行时启动/失败）
 - 会话日志：`<DSH_HOME>/mc-chat-watch/sessions/<sessionId>/watch.log`（引擎日志，和旧版内容一致）
@@ -94,7 +107,7 @@ DSH 插件：盯住 Minecraft（AI 角色所在那个客户端）的游戏内聊
 
 ---
 
-## 六、离线自检
+## 七、离线自检
 
 - `node --check index.js client.js session-store.js`（语法）
 - `node plugins/dsh-mc-preset/install.mjs --dry-run`（预设渲染与 profile 校验）

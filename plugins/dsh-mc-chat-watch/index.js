@@ -102,6 +102,10 @@ const DEFAULTS = {
    * 人类（非 AI 队友）发言清零。
    */
   aiChatMaxDepth: 0,
+  /** 忙时游戏信息的投递方式：'inject'（命令结果注入，默认）或 'steer'（旧行为：插话）。 */
+  busyDelivery: 'inject',
+  /** 自动反击开关：被怪物攻击时自动切武器反击（对应 bridge 的 combat_mode auto/manual）。 */
+  autoCounter: false,
 };
 
 /**
@@ -199,6 +203,8 @@ export function resolveConfig(input = {}) {
   delete cfg.retaliateOnPlayerHurt;
   cfg.teammates = normalizeTeammates(cfg.teammates);
   cfg.aiChatMaxDepth = Math.max(0, Number(cfg.aiChatMaxDepth) || 0);
+  cfg.busyDelivery = String(cfg.busyDelivery || 'inject').toLowerCase() === 'steer' ? 'steer' : 'inject';
+  cfg.autoCounter = cfg.autoCounter === true || cfg.autoCounter === 'true';
   return cfg;
 }
 
@@ -764,8 +770,8 @@ function createRuntime(ctx, sessionId, cfg) {
     const text =
       `（游戏内事件，需要你主动开口）${situation}\n` +
       `请用 mcp__baritone__say 工具在游戏里说一句自然、简短的话（别解释、别播报工具名）。`;
-    const r = deliverToSession(ctx, sessionsRoot, text, currentSessionId());
-    say(`[proactive] 唤醒 agent：${r.ok ? '已进会话' : `失败(${r.why})`}`);
+    const r = sendToSession(text, { kind: 'event' });
+    say(`[proactive] 唤醒 agent：${r.ok ? (r.mode === 'pending-inject' ? '已入队（忙时注入）' : '已进会话') : `失败(${r.why})`}`);
     return r;
   };
 
@@ -785,6 +791,51 @@ function createRuntime(ctx, sessionId, cfg) {
   // 早先写成 `const effectiveSessionId = ...` 会让它永远停在 apply 那一刻的值
   // （2026-10-22 用户实测"配置页改的 session-id 没生效"）。每次调用现读。
   const currentSessionId = () => sessionId;
+
+  /** 忙时暂存的游戏信息（等下一次 MC 工具结果注入）。 */
+  const pendingGameInfo = { chats: [], situations: [], events: [] };
+
+  const enqueueGameInfo = (meta, text) => {
+    if (meta && meta.kind === 'chat') {
+      pendingGameInfo.chats.push({ label: meta.label, message: meta.message });
+      if (pendingGameInfo.chats.length > 30) pendingGameInfo.chats.shift();
+    } else if (meta && meta.kind === 'situation') {
+      pendingGameInfo.situations = [meta.snap || text];
+    } else {
+      pendingGameInfo.events.push(text);
+      if (pendingGameInfo.events.length > 10) pendingGameInfo.events.shift();
+    }
+  };
+
+  const takeGameInfo = () => {
+    if (!pendingGameInfo.chats.length && !pendingGameInfo.situations.length && !pendingGameInfo.events.length) return null;
+    const info = {};
+    if (pendingGameInfo.situations.length) info['态势'] = pendingGameInfo.situations[pendingGameInfo.situations.length - 1];
+    if (pendingGameInfo.chats.length) {
+      const chat = {};
+      for (const c of pendingGameInfo.chats) {
+        if (!chat[c.label]) chat[c.label] = [];
+        chat[c.label].push(c.message);
+      }
+      info['聊天'] = chat;
+    }
+    if (pendingGameInfo.events.length) info['事件'] = pendingGameInfo.events.slice();
+    pendingGameInfo.chats.length = 0;
+    pendingGameInfo.situations.length = 0;
+    pendingGameInfo.events.length = 0;
+    return info;
+  };
+
+  /** 投递到本会话：闲时走 steer/followup 唤醒；忙时按配置入队（等命令结果注入）。 */
+  const sendToSession = (text, meta = {}) => {
+    const busy = isAgentRunning(ctx, currentSessionId());
+    if (busy && cfg.busyDelivery !== 'steer') {
+      enqueueGameInfo(meta, text);
+      say(`[inject] 会话正忙，游戏信息入队（${meta.kind || 'info'}）：${String(text).slice(0, 80)}`);
+      return { ok: true, mode: 'pending-inject' };
+    }
+    return deliverToSession(ctx, sessionsRoot, text, currentSessionId());
+  };
 
   /**
    * 总开关。
@@ -841,9 +892,9 @@ function createRuntime(ctx, sessionId, cfg) {
   /** 投递一行到本会话（日志 + 实际投递）。 */
   const deliverLine = (label, text) => {
     const line = `（游戏内聊天）${label}：${text}`;
-    const sent = deliverToSession(ctx, sessionsRoot, line, currentSessionId());
+    const sent = sendToSession(line, { kind: 'chat', label, message: text });
     say(
-      `[fire] ${line} → 投递=${sent.ok ? `已进会话（${sent.mode}）${String(sent.sessionId).slice(0, 20)}…` : `失败(${sent.why})`}`,
+      `[fire] ${line} → 投递=${sent.ok ? (sent.mode === 'pending-inject' ? '已入队（忙时注入）' : `已进会话（${sent.mode}）${String(sent.sessionId).slice(0, 20)}…`) : `失败(${sent.why})`}`,
     );
     return true;
   };
@@ -1916,9 +1967,9 @@ function createRuntime(ctx, sessionId, cfg) {
       // 会话正忙：不排队、不唤醒，只把最新态势攒着（覆盖旧的）。
       // 忙的时候投递不解决问题，只会在它跑完之后堆出一串「等」。
       if (isAgentRunning(ctx, currentSessionId())) {
-        pendingObserve = { snap, count: (pendingObserve ? pendingObserve.count : 0) + 1 };
-        lastWakeAt = now; // 占住节奏位，免得 agent 一闲下来就被补投一串
-        say(`[observe] agent 正忙，暂存态势（累计 ${pendingObserve.count} 次）`);
+        enqueueGameInfo({ kind: 'situation', snap }, snap);
+        lastWakeAt = now;
+        say('[observe] agent 正忙，态势入队（等下一次工具结果注入）');
         return;
       }
 
@@ -2277,6 +2328,7 @@ function createRuntime(ctx, sessionId, cfg) {
     mcpProbe,
     probeMcp,
     resetCursorState: () => resetCursorState && resetCursorState(),
+    takeGameInfo,
     say,
     dispose() {
       try { for (const c of cleanups.splice(0).reverse()) c(); } catch { /* ignore */ }
@@ -2410,6 +2462,16 @@ export function apply(ctx, input = {}) {
     }
     const agent = getAgent(sessionId);
     if (agent) await mountMcp(sessionId, resolved.cfg, agent);
+
+    // 自动反击开关 → 同步到该客户端的 bridge combat_mode（auto / manual）
+    try {
+      const mode = resolved.cfg.autoCounter === true ? 'auto' : 'manual';
+      void bridgeCall(resolved.cfg, 'combat_mode', { mode }).then(() => {
+        pluginSay(`[combat] 会话 ${sessionId} 自动反击开关 → ${mode}`);
+      }).catch((error) => {
+        pluginSay(`[combat] 会话 ${sessionId} 同步自动反击开关失败：${String((error && error.message) || error)}`);
+      });
+    } catch { /* ignore */ }
   };
 
   // ── HTTP 接口（会话级，同源）──────────────────────────────────────────
@@ -2542,6 +2604,71 @@ export function apply(ctx, input = {}) {
   });
 
   // ── agent 生命周期 ────────────────────────────────────────────────────
+  // ── 忙时注入：所有 mcp__baritone__* 工具结果附带 game_info ──────────
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next();
+    try {
+      if (!decision || decision.kind !== 'accept') return decision;
+      const name = String(exec?.name || '');
+      if (!name.startsWith('mcp__baritone__')) return decision;
+      const sid = exec?.agent?.session?.id || exec?.agent?.id || '';
+      const rt = runtimes.get(sid);
+      if (!rt) return decision;
+      const info = rt.takeGameInfo();
+      if (!info) return decision;
+      const content = decision.content ?? result?.content;
+      if (!Array.isArray(content)) return decision;
+      let modified = false;
+      const newContent = content.map((block) => {
+        if (!block || block.type !== 'text' || typeof block.text !== 'string') return block;
+        try {
+          const parsed = JSON.parse(block.text);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsed.game_info = info;
+            modified = true;
+            return { ...block, text: JSON.stringify(parsed) };
+          }
+        } catch { /* 非 JSON 原样保留 */ }
+        return block;
+      });
+      if (!modified) {
+        const text = '<game_info>\n' + JSON.stringify(info, null, 2) + '\n</game_info>';
+        const msg = { id: 'mc-game-info-' + Date.now(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } };
+        return { ...decision, additionalContexts: [...(decision.additionalContexts || []), msg] };
+      }
+      if (Object.hasOwn(decision, 'value')) {
+        const value = decision.value;
+        if (value && typeof value === 'object') {
+          const newValue = { ...value };
+          if (Array.isArray(value.content)) newValue.content = newContent;
+          if (value.structuredContent && typeof value.structuredContent === 'object' && !Array.isArray(value.structuredContent)) {
+            newValue.structuredContent = { ...value.structuredContent, game_info: info };
+          }
+          return { ...decision, value: newValue };
+        }
+        return decision;
+      }
+      return { ...decision, content: newContent };
+    } catch (error) {
+      try { pluginSay(`[inject] post-execute 注入失败：${String((error && error.message) || error)}`); } catch { /* ignore */ }
+    }
+    return decision;
+  });
+
+  // 忙时暂存的信息在会话转闲时兜底投递一次（若忙期间没调用任何 MC 工具）
+  ctx.on('agent/status', ({ agent, status }) => {
+    try {
+      if (!agent || !agent.id || status === 'running') return;
+      const rt = runtimes.get(agent.id);
+      if (!rt) return;
+      const info = rt.takeGameInfo();
+      if (!info) return;
+      const text = `（游戏内信息 · 忙时暂存）\n<game_info>\n${JSON.stringify(info, null, 2)}\n</game_info>`;
+      const r = deliverToSession(ctx, sessionsRoot, text, agent.id);
+      pluginSay(`[inject] ${agent.id} 空闲，补投 game_info：${r.ok ? 'ok' : r.why}`);
+    } catch { /* ignore */ }
+  });
+
   ctx.on('agent/created', ({ agent }) => {
     if (!agent || !agent.id) return;
     const rec = store.get(agent.id);

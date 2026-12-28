@@ -71,6 +71,10 @@ window.__ModuleLoader__.load({
           { key: 'tickSeconds', label: '轮询间隔 (秒)', placeholder: '3', type: 'number', help: '聊天与事件多久看一次' },
           { key: 'maxPerTick', label: '单轮最多投递', placeholder: '10', type: 'number', help: '防刷屏' },
           { key: 'aiChatMaxDepth', label: 'AI 对话最大深度 (轮)', placeholder: '0 = 不限制', type: 'number', help: '纯 AI 对话最多来回几轮；你一句我一句算 1 轮。0 = 不限制；达到上限后新的 AI 消息不再投递，人类说一句就清零' },
+          { key: 'busyDelivery', label: '忙时投递方式', type: 'enum', options: [
+            { value: 'inject', label: '命令注入' },
+            { value: 'steer', label: 'steer 插话' },
+          ], help: '会话忙时游戏信息怎么交给 AI：命令注入=附在 MC 工具结果里（不打断）；steer=插到当前轮下一步（会打断/卡顿）' },
         ],
       },
       {
@@ -103,6 +107,7 @@ window.__ModuleLoader__.load({
         hint: '挨打时要不要立刻叫醒 AI 让它反击或逃命。受伤回应会使用插话机制，即打断 AI 当前正在进行的任务',
         fields: [
           { key: 'hurtResponse', label: '启用受伤回应', type: 'bool', help: '关掉后受伤只当普通事件攒进态势，不再单独叫醒' },
+          { key: 'autoCounter', label: '自动反击', type: 'bool', help: '被怪物攻击时自动切武器反击（对应 combat_mode auto）；关闭则只上报，由 AI 自己判断' },
           { key: 'hurtResponseDelaySeconds', label: '响应延迟 (秒)', placeholder: '0', type: 'number', help: '检测到受伤后等几秒再叫醒；0 = 立即。给连续挨打留一个合并窗口' },
           { key: 'hurtWakeGapSeconds', label: '同场战斗节流 (秒)', placeholder: '60', type: 'number', help: '两次受伤响应的间隔，间隔太短会反复插入对话，频繁打断 AI 正在进行的操作。同时也用来划分「同一场战斗」——挨打记录里"第几下、累计多少血"按这个间隔重新起算' },
         ],
