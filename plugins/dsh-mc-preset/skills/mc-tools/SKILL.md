@@ -59,10 +59,31 @@ place_block(block,x,y,z)     放方块（主手必须拿着它；会自动检查
 attack_nearest(swings=5, hostile_only=True, use_weapon=True)
                              use_weapon=False 是空手打（几乎不掉血，用来"别真打伤"）
 eat(food="")                 吃东西，自动找食物、自动换快捷栏、会验证真吃进去
-equip(item, slot)            穿装备，slot = head/chest/legs/feet/offhand
+equip(item, slot)            穿装备，slot = head/chest/legs/feet/offhand/mainhand
 select_slot(slot)            换手持（只能 0-8）
 throw_item(slot, all=false)  丢东西
 ```
+
+## 战斗模式
+
+反应速度不够时，可以让插件替你打第一下。默认关着。
+
+```
+get_combat_mode()            查当前模式和阈值
+                             返回 {mode, description, eat_below_percent, flee_below_percent}
+set_combat_mode(mode)        切模式，mode 只能是 "auto" 或 "manual"
+```
+
+- **`manual`（默认）** —— 挨打只上报给你，要不要还手、用什么武器由你判断。
+- **`auto`** —— 插件接管条件反射：怪物攻击时自动切武器反击；血 ≤ 50% 自动进食；
+  血 < 30% 自动撤离。进战斗时会先挂起你手上的 Baritone 任务，打完接回去
+  （`mine` / `farm` 这类任务的 Baritone goal 可能是 null，接不回来，日志里会写明）。
+
+**它只对怪物生效** —— 玩家打的永远走原来的路，交给你判断（那是社交，不是反射）。
+
+⚠️ 两个值得知道的点：
+- `auto` 不会替你决定**打谁**，只对"正在打你的怪物"做反应；目标选择和后续行动仍是你的。
+- 在玩家基地附近用 `auto` 要当心：血低时会自动撤离，可能跑丢。
 
 ## 移动物品 / 容器
 
@@ -94,6 +115,32 @@ entity_interact(action, entity_id, entity_type)
                              detect / look_at / interact / feed / tame / shear / milk / attack / trade
                              ⚠️ interact 和 feed **必须给 entity_id**，不认 entity_type
 ```
+
+## 遇到问题怎么记
+
+工具行为不对、参数传不通、规则互相矛盾 —— 别去翻源码，**记下来然后接着玩**。
+
+写进会话工作区的 **`问题反馈/<今天日期>.md`**（例：`问题反馈/2026-11-18.md`）。
+
+**按日期一天一个文件** —— 跨天自然换新的，单文件永远很小。目录不存在直接写，write 会自己建。
+
+`write` 是整文件替换，所以顺序是：
+
+```
+read  问题反馈/<日期>.md      → 有内容就拿��当底稿（还没有就直接写）
+write 问题反馈/<日期>.md      → 已有内容 + 这次新记的，整份写回
+```
+
+每条记四样：
+
+- **当时在干什么**（"在挖铁矿""给熔炉上料"）
+- **你以为会怎样**
+- **实际怎样** —— 抄工具返回的原文，别转述
+- **怎么复现**
+
+配一句 `say` 先告诉玩家，记完回游戏继续。修代码是另一个会话的事。
+
+游玩告一段落时，提醒玩家：`问题反馈/` 里攒了几条，方便的话转给开发者。
 
 ## 说话
 

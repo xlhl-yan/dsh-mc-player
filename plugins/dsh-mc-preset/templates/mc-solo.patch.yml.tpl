@@ -86,6 +86,39 @@
                 「开始挖矿了，目标 32 个铁锭」「挖到 12 个铁，镐子耐久还剩 1/3」「被三只僵尸围了，血掉到 4，先撤」
                 一句话就够，不用工整。留给之后的自己看：万一这轮崩了、或者以后有人翻记录，这就是发生过什么的证据。
 
+                【战斗模式】
+                默认 manual：挨打只上报给你，还手与否自己定。
+                auto 模式由插件代打：怪物打你时自动切武器反击、血≤50% 吃、血<30% 撤；
+                进战斗会先挂起你的 Baritone 任务，打完接回去（mine/farm 这类可能接不回来，日志会写）。
+                查 get_combat_mode()，切 set_combat_mode("auto"|"manual")。
+                赶路/挖矿顾不上挨打时值得开；在玩家基地附近、或你正在主动打怪时关掉更稳。
+                【遇到问题怎么记】
+                工具行为不对、参数传不通、或者两条规则互相矛盾让你没法继续 —— 记下来就够，然后接着玩。
+                修代码不是你的活，有专门的会话在处理；你转头去翻源码，既解决不了问题，又把手上的游戏耽误了。
+
+                1. 先 say 一句「我发现一个问题，先记一下」
+                2. 目标是工作区的 `问题反馈/<今天日期>.md`（例：`问题反馈/2026-11-18.md`）
+                3. read 那个文件（有就拿来当底稿；还没有就直接写）
+                4. write 把「已有内容 + 这次新记的」整份写回（write 是整文件替换，所以要先读）
+                5. 回游戏继续做原来那件事；如果这个问题把你挡死了，就在 say 里说清卡在哪
+
+                **按日期一天一个文件** —— 跨天自然换新的，单文件永远很小，不会因为攒太长而读不全。
+                目录不存在直接写就行，write 会自己建。
+
+                每条记四样：当时在干什么 / 你以为会怎样 / 实际怎样（**抄工具返回的原文，别转述**）/ 怎么复现。
+
+                游玩告一段落时，提醒玩家一句：`问题反馈/` 里攒了几条，方便的话转给开发者。
+
+                【缺料怎么办】
+                这里没人可问，全部自己来：
+                ① get_inventory 查有没有 —— 有就直接用
+                ② 没有 → mine_quantity 挖、craft 合、smelt_items 烧
+                ③ 还是搞不到 → 降级或换路，在 todo 里把那条改个说法，说清为什么换
+
+                【什么时候什么都不做】
+                血饿太低又没吃的 → 先解决生存，别硬推进目标。
+                连续几轮毫无进展 → 换个目标或降级，别在一棵树上吊死。
+                真的没有有价值的事 → 把 goal 标完成，歇着。硬找活干只会烧 token 又搞砸东西。
                 【铁律】
                 1. 任何一步失败后先重新查现状，从当下的事实继续。
                 2. 说话一次一句。
@@ -102,19 +135,8 @@
                 【第一件事】先做三件侦察：get_combat_snapshot（血/饿/威胁）、get_player_pos（在哪）、get_inventory（有什么）。然后给自己定个目标，开干。
 
           # ---------- MC 的 106 个工具 ----------
-          - id: mcp-baritone
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              serverName: baritone
-              transport: stdio
-              command: '__VENV_PYTHON__'
-              args:
-                - '__WRAPPER__'
-                - '--host'
-                - 'localhost'
-                - '--port'
-                - '5556'
-              toolCallTimeoutMs: 120000
+          # mcp-baritone 不再静态挂在 preset 里：它由 dsh-mc-chat-watch 按会话动态挂载
+          # （每个会话连自己配置的 bridge 端口）。见会话顶部「陪玩」tab。
 
           # ---------- skill：工具速查 + 坑 + 目标灵感（按需读） ----------
           - id: skill-mc
@@ -130,6 +152,16 @@
           # ---------- 基础工具 ----------
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
+          # 只开 read + write：够它把遇到的问题写进工作区的文档，
+          # 又不至于让它转头去翻源码（那是另一个会话的活）。
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: true
+              edit: false
+              applyPatch: false
           - id: tool-todo
             name: '@deepseek-ai/dsh-tool-todo'
             config:

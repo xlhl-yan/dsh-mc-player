@@ -107,12 +107,47 @@ async function tryYaml() {
   return null;
 }
 
+/**
+ * 抹掉这份文件里所有"我们装过的东西"，好让下一次插入是幂等的。
+ *
+ * 两道保险，因为标记是会丢的。2026-11-18 实际踩到：BEGIN/END 标记不见了、
+ * 只剩 preset 本体，于是下一次 install 又插了一对，profile 里变成 4 个 MC preset，
+ * 校验阶段报"预期的两个不齐"后中止（好在没写盘，但已经把用户吓一跳）。
+ *
+ *   ① 先删 BEGIN/END 标记块；
+ *   ② 再按内容扫一遍：任何含 `id: preset-mc-` 的顶层 `- insert:` 块整块丢掉。
+ *
+ * 只认自己的名字（preset-mc-*），别的块一概不碰。
+ */
 function stripBlock(text) {
-  const b = text.indexOf(MARK_BEGIN);
-  if (b < 0) return text;
-  const e = text.indexOf(MARK_END);
-  if (e < 0) return text;
-  return text.slice(0, b) + text.slice(e + MARK_END.length);
+  let out = text;
+  const b = out.indexOf(MARK_BEGIN);
+  if (b >= 0) {
+    const e = out.indexOf(MARK_END);
+    if (e >= 0) out = out.slice(0, b) + out.slice(e + MARK_END.length);
+  }
+
+  const lines = out.split('\n');
+  const kept = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (!/^- /.test(lines[i])) {
+      kept.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    // 一个顶层块：从这一行到下一个顶层 "- " 或标记注释之前
+    let j = i + 1;
+    while (j < lines.length && !/^- /.test(lines[j]) && !/^# ===/.test(lines[j])) j += 1;
+    const block = lines.slice(i, j).join('\n');
+    if (/id: preset-mc-/.test(block)) {
+      i = j;
+      continue;
+    }
+    kept.push(...lines.slice(i, j));
+    i = j;
+  }
+  return kept.join('\n');
 }
 
 async function main() {
@@ -151,6 +186,23 @@ async function main() {
     bad('关键路径缺失，已中止（没有改动任何文件）');
     say('  提示：Python 环境按 DSH-READHERE §3.1 建好后再来跑本脚本。');
     process.exit(2);
+  }
+
+  // ---- 写 MCP 启动路径（dsh-mc-chat-watch 按会话动态挂载 mcp-client 时用）
+  {
+    const launchFile = path.join(dshHome(), 'mc-chat-watch', 'launch.json');
+    const payload = JSON.stringify({ python: py.path, wrapper: wrapper.path }, null, 2) + '\n';
+    if (DRY_RUN) {
+      ok(`[dry-run] 会写 launch.json: ${launchFile}`);
+    } else {
+      try {
+        fs.mkdirSync(path.dirname(launchFile), { recursive: true });
+        fs.writeFileSync(launchFile, payload, 'utf8');
+        ok(`launch.json: ${launchFile}`);
+      } catch (error) {
+        warn(`写 launch.json 失败：${error && error.message ? error.message : error}`);
+      }
+    }
   }
 
   // ---- 渲染

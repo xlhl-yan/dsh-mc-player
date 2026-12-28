@@ -72,13 +72,14 @@
 - `capture_frame` / `frame_stream`：**真的看见画面** —— 抓帧到固定路径，或按节奏自动刷新，
   再用 `read_image` 读。实测读一帧约 5~6 秒（关思考模式），适合确认场景，不适合躲怪
 
-**给 agent 读的手册**（都在仓库根，配 `DSH-READHERE.md` §5.4）
+**agent 的行为定义在预设里，不在文档里**（见 `DSH-READHERE.md` §3.8 / §5.5）
 
-| 手册 | 用途 |
+| 改什么 | 改哪 |
 | --- | --- |
-| `陪玩会话启动提示.md` | **新开陪玩会话的第一份读物**：三段链路、会被什么唤醒、条件反射表、七条铁律、工具速查、已知的坑 |
-| `游戏态势应对手册.md` | 收到「（游戏态势）…」消息时，低 token 查表判断该动不动 |
-| `空闲自主行为手册.md` | 空闲自主时怎么用 DSH 的 goal 机制立目标、拆步骤、推进 |
+| 人格 / 条件反射 / 铁律 / 战斗模式 / 缺料流程 | `plugins/dsh-mc-preset/templates/*.patch.yml.tpl` 的 `persona.prefix` |
+| 工具速查 / 已知的坑 / 目标灵感 | `plugins/dsh-mc-preset/skills/` |
+
+改完重跑 `plugins/dsh-mc-preset/install.mjs`，重启 DSH 生效。
 
 ---
 

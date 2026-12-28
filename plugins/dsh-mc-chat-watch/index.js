@@ -72,15 +72,8 @@ const DEFAULTS = {
   maxPerTick: 10,
   /** 找「最近有写入的会话」的根目录。留空 = <DSH_HOME>/sessions */
   sessionsRoot: '',
-  /**
-   * 固定把游戏消息投给哪个会话。留空 = 自动挑「最近有写入的那个」（会猜错）。
-   * 填 session-xxxxxxxx-... 后就是零推测，游戏消息再也不会串到别的窗口。
-   */
-  sessionId: '',
   /** 状态与日志目录。留空 = <DSH_HOME>/mc-chat-watch */
   stateDir: '',
-  /** 日志里标注的设备名。 */
-  device: '【PC】',
   /** 单次 TCP 超时（毫秒）。 */
   timeoutMs: 4000,
   /**
@@ -97,6 +90,18 @@ const DEFAULTS = {
   hurtResponseDelaySeconds: 0,
   /** 同一场战斗的唤醒节流（秒）—— 一场战斗只叫醒一次，避免反复打断。 */
   hurtWakeGapSeconds: 60,
+  /**
+   * 队友/允许的发送者名单：每项 { isAi, name, model }。
+   * 只有名单里配置过的发送者，聊天才会投递给本会话；匹配不上直接丢弃。
+   * isAi=true 时 model 必填（用于标注【昵称-模型名】）。
+   */
+  teammates: [],
+  /**
+   * 纯 AI 对话最大深度（轮）。0 = 不限制。
+   * 每条收到的队友 AI 消息计 1 条；达到 maxDepth 条后不再投递（对方第 maxDepth+1 条丢弃）。
+   * 人类（非 AI 队友）发言清零。
+   */
+  aiChatMaxDepth: 0,
 };
 
 /**
@@ -151,6 +156,24 @@ export function normalizeSenders(value) {
   return out;
 }
 
+
+/**
+ * 归一化队友名单：只保留有昵称的项；isAi 转布尔；model 去空格。
+ * 服务端保存路由还会额外校验「AI 队友必须填模型名」。
+ */
+export function normalizeTeammates(value) {
+  const list = Array.isArray(value) ? value : [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim();
+    if (!name) continue;
+    const isAi = item.isAi === true || item.isAi === 'true';
+    const model = String(item.model || '').trim();
+    out.push({ isAi, name, model });
+  }
+  return out;
+}
 export function resolveConfig(input = {}) {
   const cfg = { ...DEFAULTS, ...input };
   cfg.port = Number(cfg.port) || DEFAULTS.port;
@@ -174,6 +197,8 @@ export function resolveConfig(input = {}) {
   // 2026-10-22 用户要求删掉：它替 AI 决定"要不要还手"，和"让 AI 自己判断"矛盾。
   // 同样摘掉，别让它以配置项的身份继续存在。
   delete cfg.retaliateOnPlayerHurt;
+  cfg.teammates = normalizeTeammates(cfg.teammates);
+  cfg.aiChatMaxDepth = Math.max(0, Number(cfg.aiChatMaxDepth) || 0);
   return cfg;
 }
 
@@ -485,24 +510,28 @@ function sendJson(res, status, payload) {
   }
 }
 
-export function apply(ctx, input = {}) {
-  // 优先级：settings.json（页面改的） > cordis config > 代码默认值。
-  //
-  // 🔴 2026-10-22 踩的坑：这里原本只写 `resolveConfig(input)`，于是**启动时根本不读
-  // settings.json** —— 页面存的值只在当次 POST 里生效，一重启 DSH 就退回 cordis.yml
-  // 里硬编码的旧值（用户实测"配置页改的 session-id 没生效"，根因就是这句）。
-  // 现在两步走：先按 cordis 配置算出状态目录 → 再把 settings.json 叠上去。
-  const bootCfg = resolveConfig(input);
-  const bootSaved = readSettingsFile(bootCfg);
-  const cfg = Object.keys(bootSaved).length
-    ? resolveConfig({ ...input, ...bootSaved })
-    : bootCfg;
+import { createSessionStore, isValidSessionId } from './session-store.js';
 
-  // ── 连接状态 + 手动重连（设置页「连接」组用）──────────────────────
-  //
-  // 用户要的：状态放到页面上，断了能自己点重连，不用重启 DSH。
-  // 状态只反映「最近一次请求是不是通的」——它是观测值，不额外探测，
-  // 所以页面看到的是真实结果，不是 ping 出来的假绿。
+
+/**
+ * 一个会话的 MC 陪玩运行时：聊天轮询 / 态势 / 空闲自主 / 受伤 / 自动战斗 / WS。
+ * 所有状态都封闭在这里（不再用 apply 的全局闭包），dispose() 会清掉全部定时器与连接。
+ */
+function createRuntime(ctx, sessionId, cfg) {
+  const timers = new Set();
+  const cleanups = [];
+  const every = (fn, ms) => {
+    const h = setInterval(() => {
+      try {
+        const r = fn();
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      } catch { /* ignore */ }
+    }, ms);
+    timers.add(h);
+    return () => { clearInterval(h); timers.delete(h); };
+  };
+  const onCleanup = (fn) => { cleanups.push(fn); };
+
   const link = {
     ok: false,
     lastOkAt: 0,
@@ -599,134 +628,6 @@ export function apply(ctx, input = {}) {
   // ⚠️ webServer 也是**异步挂载**的：apply 早期 `ctx.get('webServer')` 会拿到 null
   // （2026-10-22 实测：日志打出"没有 webServer 服务"）。用 apply 内的 `ctx.inject`
   // —— 子作用域依赖，服务不来只是这个回调不执行，插件照常存活。
-  ctx.inject(['webServer'], (webCtx) => {
-    const webServer = (() => {
-      try {
-        if (webCtx && webCtx.webServer) return webCtx.webServer
-        if (webCtx && typeof webCtx.get === 'function') return webCtx.get('webServer')
-        return null
-      } catch { return null }
-    })()
-
-    if (!webServer || typeof webServer.register !== 'function') {
-      console.log('[mc-chat-watch] 拿不到 webServer，设置页将只能读不能写')
-      return
-    }
-
-    if (true) {
-    try {
-      ctx.effect(() => webServer.register({
-        kind: 'prefix',
-        path: CONFIG_ROUTE,
-        handler(req, res) {
-          if (denyNonLoopback(req, res)) return
-          try {
-            const method = String(req.method || 'GET').toUpperCase()
-            if (method === 'GET') {
-              // 顺手刷新一次 MCP 探测（异步、不阻塞本次响应；命中缓存则什么都不做）
-              probeMcp()
-              sendJson(res, 200, {
-                ok: true,
-                config: cfg,
-                overrides: readSettingsFile(cfg),
-                link,
-                mcp: {
-                  running: mcpProbe.pids.length > 0,
-                  pids: mcpProbe.pids,
-                  checkedAt: mcpProbe.checkedAt,
-                  error: mcpProbe.error,
-                },
-              })
-              return
-            }
-            if (method !== 'POST') {
-              sendJson(res, 405, { ok: false, error: 'only GET / POST' })
-              return
-            }
-            let body = ''
-            req.on('data', (chunk) => {
-              body += chunk
-              if (body.length > 65536) { try { req.destroy() } catch { /* 忽略 */ } }
-            })
-            req.on('end', async () => {
-              try {
-                const patch = JSON.parse(body || '{}')
-
-                // 手动重连：清掉游标与节流状态，然后真连一次把结果带回页面。
-                // 不清游标的话，MC 重启后 event_seq 从 0 重数，旧游标会把新事件全挡在门外
-                // （2026-10-21 踩过：聊天全哑、受伤事件正常，极难辨认）。
-                if (patch && patch.__action === 'reconnect') {
-                  link.reconnects += 1;
-                  link.lastReconnectAt = Date.now()
-                  try {
-                    if (typeof resetCursorState === 'function') resetCursorState()
-                  } catch { /* 状态还没就绪就只做探测 */ }
-                  try {
-                    await bridgeCall(cfg, 'get_version', {})
-                    noteLinkUp()
-                  } catch (error) {
-                    noteLinkDown(error)
-                  }
-                  sendJson(res, 200, {
-                    ok: true,
-                    config: cfg,
-                    overrides: readSettingsFile(cfg),
-                    link,
-                  })
-                  return
-                }
-
-                // MCP 那条链路**故意没有重连动作**：能自愈的（只读命令）会自己重连，
-                // 救不回来的（wrapper 已被 DSH 放弃）只能重启 DSH。页面只展示状态。
-
-                const saved = writeSettingsFile(cfg, patch)
-                // 🔴 改了 host / wsPort 必须重建 WS 连接。原来只更新 cfg 不碰连接，
-                //    表现为"端口改了但推送还是连旧地址，要手动点重连才生效"。
-                //    这两个是箭头函数、定义在 apply 尾部，而 HTTP handler 是运行时才执行，
-                //    所以这里调它们时早已初始化完毕。2026-10-27 修。
-                const prevHost = cfg.host
-                const prevWsPort = wsPort()
-                // 立即生效：**从原始 input 重建**（不能 `{...cfg, ...saved}` —— cfg 已被上一次
-                // 写入改过，删掉的键会残留在里面，表现为"取消覆盖后值不恢复默认"）。
-                Object.assign(cfg, resolveConfig({ ...input, ...saved }))
-                if (cfg.host !== prevHost || wsPort() !== prevWsPort) {
-                  try {
-                    wsClose()
-                    wsConnect()
-                  } catch { /* 连接层异常不影响配置保存，下一拍自会重连 */ }
-                }
-                // 🧹 页面成为"态势/自主"的唯一真源：清掉游戏内命令写的运行时覆盖文件
-                try {
-                  const { dir: stateDir } = statePaths(cfg)
-                  for (const name of ['observe-switch.txt', 'autonomy-switch.txt', 'tuning.json']) {
-                    const path = join(stateDir, name)
-                    if (existsSync(path)) rmSync(path, { force: true })
-                  }
-                } catch { /* 删不掉就下次 tick 现读时仍按文件走 */ }
-                sendJson(res, 200, {
-                  ok: true,
-                  config: cfg,
-                  overrides: saved,
-                  link,
-                })
-              } catch (error) {
-                sendJson(res, 400, { ok: false, error: '写入失败: ' + String(error && error.message ? error.message : error) })
-              }
-            })
-            req.on('error', () => { /* 客户端断了，不处理 */ })
-            return
-          } catch (error) {
-            sendJson(res, 500, { ok: false, error: String(error && error.message ? error.message : error) })
-          }
-        },
-      }), 'mc-chat-watch: settings route')
-      console.log('[mc-chat-watch] 设置接口已注册: ' + CONFIG_ROUTE)
-    } catch (error) {
-      console.log('[mc-chat-watch] 设置接口注册失败: ' + String(error && error.message ? error.message : error))
-    }
-    }
-  })
-
   const { dir } = statePaths(cfg);
   try {
     mkdirSync(dir, { recursive: true });
@@ -809,12 +710,12 @@ export function apply(ctx, input = {}) {
   // 混合模式：急事（血少/天黑/饿）直接用模板播报，零 token 零延迟；
   // 能聊的（挖到宝贝/跟丢/久无对话）才唤醒 agent 组织语言。
   const P = {
-    enabled: input.proactive !== false,
-    seconds: Math.max(2, Number(input.proactiveSeconds) || 6),
-    maxPerHour: Math.max(1, Number(input.maxPerHour) || 8),
+    enabled: cfg.proactive !== false,
+    seconds: Math.max(2, Number(cfg.proactiveSeconds) || 6),
+    maxPerHour: Math.max(1, Number(cfg.maxPerHour) || 8),
     secondsPerHour: 3600_000,
-    lowHealth: Number(input.lowHealthThreshold) || 6,
-    lostDistance: Number(input.lostDistance) || 30,
+    lowHealth: Number(cfg.lowHealthThreshold) || 6,
+    lostDistance: Number(cfg.lostDistance) || 30,
     playerName: cfg.playerName,
     cooldowns: {
       lowHealth: 120_000,
@@ -824,8 +725,8 @@ export function apply(ctx, input = {}) {
       lostPlayer: 180_000,
       idleChat: 900_000,
     },
-    valuableItems: Array.isArray(input.valuableItems) && input.valuableItems.length
-      ? input.valuableItems
+    valuableItems: Array.isArray(cfg.valuableItems) && cfg.valuableItems.length
+      ? cfg.valuableItems
       : ['diamond', 'emerald', 'iron_ingot', 'gold_ingot', 'netherite_scrap', 'ancient_debris'],
   };
 
@@ -883,7 +784,7 @@ export function apply(ctx, input = {}) {
   // ⚠️ 必须是**函数**而不是 const 快照：设置页改 sessionId 时只更新 cfg，
   // 早先写成 `const effectiveSessionId = ...` 会让它永远停在 apply 那一刻的值
   // （2026-10-22 用户实测"配置页改的 session-id 没生效"）。每次调用现读。
-  const currentSessionId = () => String(cfg.sessionId || '').trim();
+  const currentSessionId = () => sessionId;
 
   /**
    * 总开关。
@@ -924,16 +825,83 @@ export function apply(ctx, input = {}) {
    * @param {{sender?:string,message?:string}} chatData bridge chat 事件的 data
    * @returns {boolean} 是否真的投递了一条
    */
-  const deliverChat = (chatData) => {
-    const parsed = parseChatEvent({ data: chatData }, cfg.includeSenders, cfg.aiAccount);
-    if (!parsed || !parsed.text) return false;
-    lastHumanChatAt = Date.now(); // 有人说话 → 闲聊计时重来
-    const line = `（游戏内聊天）${parsed.sender || '某人'}：${parsed.text}`;
+  /** 自上次人类发言以来，收到的队友 AI 消息条数（每条算半轮；maxDepth 条后停止）。 */
+  let aiChatMessageCount = 0;
+
+  /**
+   * 投递一条聊天事件 —— WS 推送和轮询共用这一条路径。
+   *
+   * 规则（2026-12-28 用户定）：
+   *  - 自己（aiAccount）的话永远丢弃（防自激）；
+   *  - 只有「队友」名单里配置过的发送者才投递，匹配不上直接丢弃；
+   *  - 队友是 AI：标注成【昵称-模型名】，并计入纯 AI 对话深度；
+   *  - 队友不是 AI（人类）：原样标注，深度清零；
+   *  - aiChatMaxDepth > 0 时，收到的 AI 消息达到上限后不再投递。
+   */
+  /** 投递一行到本会话（日志 + 实际投递）。 */
+  const deliverLine = (label, text) => {
+    const line = `（游戏内聊天）${label}：${text}`;
     const sent = deliverToSession(ctx, sessionsRoot, line, currentSessionId());
     say(
       `[fire] ${line} → 投递=${sent.ok ? `已进会话（${sent.mode}）${String(sent.sessionId).slice(0, 20)}…` : `失败(${sent.why})`}`,
     );
     return true;
+  };
+
+  /**
+   * 投递一条聊天事件 —— WS 推送和轮询共用这一条路径。
+   *
+   * 规则（2026-12-28 用户定）：
+   *  - 自己（aiAccount）的话永远丢弃（防自激）；
+   *  - 账号卡片里的 playerName（老大）：接收并标注【昵称-老大】，深度清零；
+   *  - 队友卡片里配置过的发送者才投递，匹配不上直接丢弃；
+   *  - 队友是 AI：标注成【昵称-模型名】，并计入纯 AI 对话深度；
+   *  - 队友不是 AI（其他人类）：原样标注，深度清零；
+   *  - aiChatMaxDepth > 0 时，收到的 AI 消息达到上限后不再投递。
+   */
+  const deliverChat = (chatData) => {
+    const sender = typeof chatData?.sender === 'string' ? chatData.sender.trim() : '';
+    const raw = typeof chatData?.message === 'string' ? chatData.message : '';
+    if (!raw) return false;
+
+    // ① 自己：永远不投递给自己（防自激）
+    if (sender && cfg.aiAccount && sender.toLowerCase() === cfg.aiAccount.toLowerCase()) {
+      return false;
+    }
+
+    const parsed = parseChatEvent({ data: chatData }, [], cfg.aiAccount);
+    if (!parsed || !parsed.text) return false;
+
+    // ② 老大：账号卡片里的 playerName，自动接收并标注【昵称-老大】
+    if (sender && cfg.playerName && sender.toLowerCase() === cfg.playerName.toLowerCase()) {
+      aiChatMessageCount = 0;
+      lastHumanChatAt = Date.now();
+      return deliverLine(`【${parsed.sender || cfg.playerName}-老大】`, parsed.text);
+    }
+
+    // ③ 队友名单匹配（忽略大小写）
+    const mates = Array.isArray(cfg.teammates) ? cfg.teammates : [];
+    const mate = mates.find((m) => m.name.toLowerCase() === sender.toLowerCase());
+    if (!mate) {
+      say(`[chat] 丢弃未在账号/队友名单里的发送者：${sender || '(无发送者)'}`);
+      return false;
+    }
+
+    if (mate.isAi) {
+      aiChatMessageCount += 1;
+      if (cfg.aiChatMaxDepth > 0 && aiChatMessageCount > cfg.aiChatMaxDepth) {
+        say(`[chat] 纯 AI 对话达到上限 ${cfg.aiChatMaxDepth} 轮，丢弃 ${sender} 的消息`);
+        return false;
+      }
+    } else {
+      aiChatMessageCount = 0;
+      lastHumanChatAt = Date.now();
+    }
+
+    const label = mate.isAi
+      ? `【${mate.name}${mate.model ? '-' + mate.model : ''}】`
+      : (parsed.sender || mate.name);
+    return deliverLine(label, parsed.text);
   };
 
   const tick = async () => {
@@ -1007,7 +975,7 @@ export function apply(ctx, input = {}) {
     `[apply] 聊天监听起来了：${cfg.host}:${cfg.port} 每 ${cfg.tickSeconds}s 一次；` +
       `只关注 ${cfg.includeSenders.length ? cfg.includeSenders.join('/') : '所有人'}（AI 自己说的始终忽略）`,
   );
-  const stop = ctx.interval(tick, cfg.tickSeconds * 1000);
+  const stop = every(tick, cfg.tickSeconds * 1000);
 
   // ── 主动说话引擎主循环 ──────────────────────────────────────────────
   let proBusy = false;
@@ -1119,8 +1087,8 @@ export function apply(ctx, input = {}) {
   };
 
   if (P.enabled) {
-    const stopPro = ctx.interval(proactiveTick, P.seconds * 1000);
-    ctx.effect(() => () => {
+    const stopPro = every(proactiveTick, P.seconds * 1000);
+    onCleanup(() => {
       if (typeof stopPro === 'function') stopPro();
     });
     say(
@@ -1135,7 +1103,7 @@ export function apply(ctx, input = {}) {
   // 和 proactive 的分工：proactive 是「按写死的规则替你决定要不要开口」；
   // 这里是把态势原样交出去，由 agent 判断。代价是每交一次就跑一轮 LLM。
   // ⚠️ 全部字段都是 **getter**，每次访问现读 `cfg` —— 否则设置页改了也不会生效。
-  // 这里踩过：原来写 `input.observe === true`（读的是 apply 时的 cordis config），
+  // 这里踩过：原来写 `cfg.observe === true`（读的是 apply 时的 cordis config），
   // 于是页面上改「态势播报」开关完全没反应（2026-10-22 用户实测"开不回去"）。
   const boolOf = (value, fallback) => (value === undefined ? fallback : value === true || value === 'true');
   const O = {
@@ -1778,14 +1746,14 @@ export function apply(ctx, input = {}) {
   {
     // 起因（2026-10-16 用户原话「延迟还是有点高」）：3 秒一轮仍嫌钝，所以战斗窗口内保 1 秒。
     // 一场战斗只会叫醒 agent 一次（hurtWakeGapSeconds 兜住），压低平时轮询不会漏事件。
-    const stopNotable = ctx.interval(() => {
+    const stopNotable = every(() => {
       const now = Date.now();
       const due = now < combatUntil ? NOTABLE_COMBAT_MS : NOTABLE_IDLE_MS;
       if (now - lastNotableRun < due) return;
       lastNotableRun = now;
       notableTick();
     }, 1000);
-    ctx.effect(() => () => {
+    onCleanup(() => {
       if (typeof stopNotable === 'function') stopNotable();
     });
   }
@@ -1973,7 +1941,7 @@ export function apply(ctx, input = {}) {
           `（get_inventory / get_state / get_player_pos），绝不沿用旧假设继续往下跑；` +
           `③ 用户没喊「跟上」就别 follow_player；④ 出手前先看 snapshot 的 is_pathing，` +
           `有残留任务先 cancel_command；⑤ 说话一次一句。\n` +
-          `（判断表与工具速查：skill mc-situation，或工作区 游戏态势应对手册.md）`,
+          `（判断表与工具速查：skill mc-tools，踩过的坑见 skill mc-pitfalls）`,
         currentSessionId(),
       );
       say(`[observe] ${snap} → ${r.ok ? '已交 agent' : `失败(${r.why})`}`);
@@ -1989,8 +1957,8 @@ export function apply(ctx, input = {}) {
   {
     // interval 常驻：运行时的「态势 关/开」要能重新打开它，所以注册与否不能只看配置。
     // 5 秒粒度轮询：真正采不采由 observeTick 里的间隔判断决定（「态势 间隔」立刻生效）。
-    const stopObs = ctx.interval(observeTick, OBSERVE_POLL_MS);
-    ctx.effect(() => () => {
+    const stopObs = every(observeTick, OBSERVE_POLL_MS);
+    onCleanup(() => {
       if (typeof stopObs === 'function') stopObs();
     });
     say(
@@ -2107,7 +2075,7 @@ export function apply(ctx, input = {}) {
           '铁律：① 一轮只推进一步，做完汇报一句；② 不拆玩家造的东西、不在基地附近乱挖；' +
           '③ 任何一步失败后先重新确认现状，别沿用旧假设；④ 动手前先清残留任务' +
           '（snapshot 看 is_pathing → cancel_command）；⑤ 说话一次一句。\n' +
-          '（判断表与起步示例：skill mc-autonomy，或工作区 空闲自主行为手册.md）',
+          '（起步示例见 skill mc-goals，踩过的坑见 skill mc-pitfalls）',
         currentSessionId(),
       );
       say(`[autonomy] 空闲 ${Math.round(idleFor / 1000)}s → ${r.ok ? '已交 agent' : `失败(${r.why})`}`);
@@ -2124,8 +2092,8 @@ export function apply(ctx, input = {}) {
 
   {
     // interval 常驻：运行时的「自主 开」要能把它重新打开，所以注册与否不能只看配置。
-    const stopAuto = ctx.interval(autonomyTick, A.tickSeconds * 1000);
-    ctx.effect(() => () => {
+    const stopAuto = every(autonomyTick, A.tickSeconds * 1000);
+    onCleanup(() => {
       if (typeof stopAuto === 'function') stopAuto();
     });
     say(
@@ -2291,15 +2259,311 @@ export function apply(ctx, input = {}) {
 
   wsConnect();
 
-  ctx.effect(() => () => {
+  onCleanup(() => {
     if (wsLink.timer) { try { clearTimeout(wsLink.timer); } catch { /* 忽略 */ } }
     wsClose();
     wsLink.state = 'off';
     say('[ws] 连接已关闭');
   });
 
-  ctx.effect(() => () => {
+  onCleanup(() => {
     if (typeof stop === 'function') stop();
     say('[stop] 聊天监听停了');
+  });
+  return {
+    sessionId,
+    get cfg() { return cfg; },
+    link,
+    mcpProbe,
+    probeMcp,
+    resetCursorState: () => resetCursorState && resetCursorState(),
+    say,
+    dispose() {
+      try { for (const c of cleanups.splice(0).reverse()) c(); } catch { /* ignore */ }
+      for (const h of timers) { try { clearInterval(h); } catch { /* ignore */ } }
+      timers.clear();
+    },
+  };
+}
+
+
+
+export function apply(ctx, input = {}) {
+  const defaults = resolveConfig(input);
+  const stateRoot = defaults.stateDir || join(homeDir(), 'mc-chat-watch');
+  try { mkdirSync(stateRoot, { recursive: true }); } catch { /* ignore */ }
+
+  const pluginLogPath = join(stateRoot, 'plugin.log');
+  const pluginSay = (line) => {
+    try { appendFileSync(pluginLogPath, `${new Date().toISOString()} ${line}\r\n`); } catch { /* ignore */ }
+  };
+
+  const store = createSessionStore(stateRoot, { onWarn: (m) => pluginSay(`[store] ${m}`) });
+
+  // ── 旧全局 settings.json 一次性迁移到旧 sessionId 对应的会话 ──────────
+  try {
+    if (!store.existed) {
+      const legacy = readSettingsFile({ stateDir: stateRoot });
+      const legacySid = String(legacy.sessionId || '').trim();
+      if (legacySid && isValidSessionId(legacySid)) {
+        const legacyCfg = resolveConfig({ ...input, ...legacy });
+        const { sessionId: _sid, ...rest } = legacyCfg;
+        void store.put(legacySid, { enabled: legacyCfg.enabled !== false, config: rest, updatedAt: Date.now() })
+          .then(() => pluginSay(`[migrate] 旧全局配置已迁移到会话 ${legacySid}`))
+          .catch((e) => pluginSay(`[migrate] 迁移失败：${String((e && e.message) || e)}`));
+      }
+    }
+  } catch (error) { pluginSay(`[migrate] 跳过：${String((error && error.message) || error)}`); }
+
+  // ── 运行期参数（python / wrapper 路径）：launch.json 或 cordis config ──
+  let launch = {};
+  try {
+    const raw = readFileSync(join(stateRoot, 'launch.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') launch = parsed;
+  } catch { /* 没有就用 cordis config */ }
+
+  const runtimes = new Map();   // sessionId -> runtime
+  const mounts = new Map();     // sessionId -> { dispose }
+
+  const getAgent = (sessionId) => {
+    try {
+      const agents = ctx.get('agents');
+      return agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
+    } catch { return undefined; }
+  };
+
+  /** 合并默认值与会话覆盖值；没有该会话的记录返回 null。 */
+  const sessionCfg = (sessionId) => {
+    const rec = store.get(sessionId);
+    if (!rec) return null;
+    const merged = resolveConfig({ ...defaults, ...rec.config });
+    merged.stateDir = rec.config.stateDir || join(stateRoot, 'sessions', sessionId);
+    merged.sessionId = sessionId;
+    merged.mcpPython = rec.config.mcpPython || defaults.mcpPython || launch.python || '';
+    merged.mcpWrapper = rec.config.mcpWrapper || defaults.mcpWrapper || launch.wrapper || '';
+    return { enabled: rec.enabled, cfg: merged, raw: rec };
+  };
+
+  // ── per-agent MCP 挂载 ────────────────────────────────────────────────
+  let mcpMod = undefined;
+  let mcpModError = '';
+  const loadMcpMod = async () => {
+    if (mcpMod !== undefined) return mcpMod;
+    try {
+      mcpMod = await import('@deepseek-ai/dsh-mcp-client');
+    } catch (error) {
+      mcpModError = String((error && error.message) || error);
+      mcpMod = null;
+    }
+    return mcpMod;
+  };
+
+  const unmountMcp = (sessionId) => {
+    const m = mounts.get(sessionId);
+    if (!m) return;
+    mounts.delete(sessionId);
+    try { void m.dispose(); } catch { /* ignore */ }
+  };
+
+  const mountMcp = async (sessionId, cfg, agent) => {
+    unmountMcp(sessionId);
+    const mod = await loadMcpMod();
+    if (!mod) { pluginSay(`[mcp] 无法加载 @deepseek-ai/dsh-mcp-client：${mcpModError}`); return; }
+    const python = String(cfg.mcpPython || '').trim();
+    const wrapper = String(cfg.mcpWrapper || '').trim();
+    if (!python || !wrapper) { pluginSay('[mcp] 缺少 mcpPython / mcpWrapper（在 launch.json 或 cordis config 里配）'); return; }
+    const config = {
+      serverName: 'baritone',
+      transport: 'stdio',
+      command: python,
+      args: [wrapper, '--host', cfg.host || '127.0.0.1', '--port', String(cfg.port)],
+      toolCallTimeoutMs: 120000,
+    };
+    try {
+      const fiber = agent.ctx.plugin(mod, config);
+      await fiber.await();
+      mounts.set(sessionId, { fiber, dispose: async () => { try { await fiber.dispose(); } catch { /* ignore */ } } });
+      pluginSay(`[mcp] 会话 ${sessionId} 已挂载 baritone（端口 ${cfg.port}）`);
+    } catch (error) {
+      pluginSay(`[mcp] 会话 ${sessionId} 挂载失败：${String((error && error.message) || error)}`);
+    }
+  };
+
+  // ── 会话运行时生命周期 ────────────────────────────────────────────────
+  const stopSession = (sessionId) => {
+    const rt = runtimes.get(sessionId);
+    if (rt) { try { rt.dispose(); } catch { /* ignore */ } runtimes.delete(sessionId); }
+    unmountMcp(sessionId);
+  };
+
+  const startSession = async (sessionId) => {
+    const resolved = sessionCfg(sessionId);
+    if (!resolved) return;
+    if (!resolved.enabled) { stopSession(sessionId); return; }
+    stopSession(sessionId);
+    try {
+      const rt = createRuntime(ctx, sessionId, resolved.cfg);
+      runtimes.set(sessionId, rt);
+    } catch (error) {
+      pluginSay(`[runtime] 会话 ${sessionId} 启动失败：${String((error && error.message) || error)}`);
+    }
+    const agent = getAgent(sessionId);
+    if (agent) await mountMcp(sessionId, resolved.cfg, agent);
+  };
+
+  // ── HTTP 接口（会话级，同源）──────────────────────────────────────────
+  ctx.inject(['webServer'], (webCtx) => {
+    const webServer = (() => {
+      try {
+        if (webCtx && webCtx.webServer) return webCtx.webServer;
+        if (webCtx && typeof webCtx.get === 'function') return webCtx.get('webServer');
+        return null;
+      } catch { return null; }
+    })();
+    if (!webServer || typeof webServer.register !== 'function') {
+      console.log('[mc-chat-watch] 拿不到 webServer，会话配置接口不可用');
+      return;
+    }
+    ctx.effect(() => webServer.register({
+      kind: 'prefix',
+      path: '/mc-chat-watch',
+      handler(req, res) {
+        if (denyNonLoopback(req, res)) return;
+        const url = new URL(req.url || '/', 'http://localhost');
+        const pathname = url.pathname.replace(/^\/mc-chat-watch/, '') || '/';
+        const method = String(req.method || 'GET').toUpperCase();
+        const readBody = () => new Promise((resolve, reject) => {
+          let body = '';
+          req.on('data', (chunk) => { body += chunk; if (body.length > 65536) { try { req.destroy(); } catch { /* ignore */ } } });
+          req.on('end', () => { try { resolve(JSON.parse(body || '{}')); } catch (e) { reject(e); } });
+          req.on('error', reject);
+        });
+
+        void (async () => {
+          try {
+            if (method === 'GET' && pathname === '/session') {
+              const sessionId = String(url.searchParams.get('sessionId') || '').trim();
+              if (!isValidSessionId(sessionId)) return sendJson(res, 400, { ok: false, error: 'invalid sessionId' });
+              const rec = store.get(sessionId);
+              const resolved = sessionCfg(sessionId);
+              const rt = runtimes.get(sessionId);
+              const agent = getAgent(sessionId);
+              const m = mounts.get(sessionId);
+              return sendJson(res, 200, {
+                ok: true,
+                sessionId,
+                configured: !!rec,
+                enabled: rec ? rec.enabled : false,
+                config: resolved ? resolved.cfg : null,
+                raw: rec ? rec.config : null,
+                runtime: {
+                  running: !!rt,
+                  agentAlive: !!agent,
+                  mcpMounted: !!m,
+                  link: rt ? rt.link : null,
+                },
+                defaults: {
+                  host: defaults.host, port: defaults.port, wsPort: defaults.wsPort,
+                  playerName: defaults.playerName, aiAccount: defaults.aiAccount,
+                },
+              });
+            }
+
+            if (method === 'POST' && pathname === '/session') {
+              const body = await readBody();
+              const sessionId = String(body.sessionId || '').trim();
+              if (!isValidSessionId(sessionId)) return sendJson(res, 400, { ok: false, error: 'invalid sessionId' });
+              const patch = (body.patch && typeof body.patch === 'object') ? body.patch : {};
+              const prev = store.get(sessionId);
+              const nextConfig = { ...(prev ? prev.config : {}), ...patch };
+              if (patch.teammates !== undefined) {
+                const list = normalizeTeammates(patch.teammates);
+                for (const m of list) {
+                  if (m.isAi && !m.model) {
+                    return sendJson(res, 400, { ok: false, error: `队友「${m.name}」标为 AI，模型名称必填` });
+                  }
+                }
+                patch.teammates = list;
+              }
+              if (patch.aiChatMaxDepth !== undefined) {
+                patch.aiChatMaxDepth = Math.max(0, Number(patch.aiChatMaxDepth) || 0);
+              }
+              const nextEnabled = body.enabled !== undefined ? body.enabled === true : (prev ? prev.enabled : false);
+              await store.put(sessionId, { enabled: nextEnabled, config: nextConfig, updatedAt: Date.now() });
+              return sendJson(res, 200, { ok: true, sessionId, enabled: nextEnabled, saved: true });
+            }
+
+            if (method === 'POST' && pathname === '/session/action') {
+              const body = await readBody();
+              const sessionId = String(body.sessionId || '').trim();
+              if (!isValidSessionId(sessionId)) return sendJson(res, 400, { ok: false, error: 'invalid sessionId' });
+              const action = String(body.action || '');
+              if (action === 'reconnect') {
+                const resolved = sessionCfg(sessionId);
+                if (!resolved) return sendJson(res, 404, { ok: false, error: '会话还没有保存配置' });
+                await startSession(sessionId);
+                return sendJson(res, 200, { ok: true, sessionId, reconnected: true });
+              }
+              if (action === 'disconnect') {
+                stopSession(sessionId);
+                return sendJson(res, 200, { ok: true, sessionId, disconnected: true });
+              }
+              return sendJson(res, 400, { ok: false, error: 'unknown action' });
+            }
+
+            if (method === 'POST' && pathname === '/scan-clients') {
+              const body = await readBody();
+              const from = Number(body.from) || 5556;
+              const to = Number(body.to) || 5565;
+              const found = [];
+              const probe = async (port) => {
+                try {
+                  const r = await bridgeCall({ host: '127.0.0.1', port, timeoutMs: 800 }, 'get_version', {});
+                  const d = (r && r.data) || r || {};
+                  found.push({ port, ok: true, version: d.version || d.bridge_version || '', player: d.player_name || d.player || '', ai: d.ai_account || '' });
+                } catch { /* 端口没开 */ }
+              };
+              const jobs = [];
+              for (let p = from; p <= to; p += 1) jobs.push(probe(p));
+              await Promise.all(jobs);
+              found.sort((x, y) => x.port - y.port);
+              return sendJson(res, 200, { ok: true, clients: found });
+            }
+
+            return sendJson(res, 404, { ok: false, error: 'not found' });
+          } catch (error) {
+            sendJson(res, 500, { ok: false, error: String((error && error.message) || error) });
+          }
+        })();
+      },
+    }), 'mc-chat-watch: session route');
+    console.log('[mc-chat-watch] 会话配置接口已注册: /mc-chat-watch');
+  });
+
+  // ── agent 生命周期 ────────────────────────────────────────────────────
+  ctx.on('agent/created', ({ agent }) => {
+    if (!agent || !agent.id) return;
+    const rec = store.get(agent.id);
+    if (rec && rec.enabled) void startSession(agent.id);
+  });
+  ctx.on('agent/disposed', ({ agent }) => {
+    if (!agent || !agent.id) return;
+    stopSession(agent.id);
+  });
+
+  // 已经活着的 agent（插件热重载时）
+  try {
+    const agents = ctx.get('agents');
+    const list = agents && typeof agents.list === 'function' ? agents.list() : [];
+    for (const agent of list) {
+      if (!agent || !agent.id) continue;
+      const rec = store.get(agent.id);
+      if (rec && rec.enabled) void startSession(agent.id);
+    }
+  } catch { /* ignore */ }
+
+  ctx.effect(() => () => {
+    for (const sid of [...runtimes.keys()]) stopSession(sid);
   });
 }

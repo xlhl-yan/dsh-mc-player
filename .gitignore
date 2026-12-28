@@ -511,3 +511,6 @@ bridge/gradle-8.12-bin.zip
 
 # local pytest basetemp (see DEVP LAN: Temp dir ACL can be broken)
 .pytest-tmp/
+
+# 游戏内发现的问题记录（运行态数据，不进仓库）
+Logs/issues.md
