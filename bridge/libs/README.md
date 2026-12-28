@@ -26,3 +26,15 @@ replace the JAR, then update the filename, hash, bridge dependency, this note,
 license/source notice, and the repository hygiene check together. Run the Java 25 bridge build before
 handoff. A compile-time dependency update does not authorize installation into
 Minecraft.
+
+
+## Fabric API (runtime dependency)
+
+`fabric-api-0.161.0+26.2.jar` is the Fabric API mod for Minecraft 26.2
+(mod id `fabric-api`, version `0.161.0+26.2`). It is tracked here so the
+client's `mods/` directory can be assembled entirely from this repository —
+no separate download and no version guessing. Its SHA-256 is
+`e5b858ceb13290c274e31cb888ff5a1a40cb91067e7ffab0b5b775aec51e216a`.
+The upstream license (Apache-2.0) is bundled inside the JAR as
+`LICENSE-fabric-api`. It is a runtime dependency only (not a compile-time
+dependency of the bridge).

@@ -16,7 +16,7 @@
 | **Python** | 3.10+ | Python 控制器 / MCP server |
 | **Minecraft + Fabric Loader** | bridge 面向 **26.2** | 客户端侧运行环境 |
 | **Baritone（Fabric 版）** | 就用仓库里的 `bridge/libs/baritone-api-fabric-1.15.0-9-gd93f1582.jar` | **bridge 是 Baritone 的桥，没有它必崩**。这个 jar **一个文件两用**：既是编译期依赖，**也是要装进 mods 的本体** —— 别去别处下别的版本，bridge 对它是**精确匹配**（`=1.15.0-9-gd93f1582`），下错版本启动就报 `Incompatible mods found` |
-| **Fabric API** | 与 MC 版本匹配 | 事件 API 依赖 |
+| **Fabric API** | 随仓库 `bridge/libs/fabric-api-0.161.0+26.2.jar` | 事件 API 依赖（MC 26.2 匹配版本）|
 | **DSH 侧插件** | 随本仓库 `plugins/` 提供 | 盯游戏内聊天、会话级配置、按会话动态挂载 MCP、叫醒/注入信息（少了它就没有陪玩 —— 见 §3.7）|
 
 **先跑这几条确认：**
@@ -105,14 +105,14 @@ mods 目录里最终要有**三个 jar**，其中两个能直接从仓库拿：
 | 要装的 | 从哪来 |
 | --- | --- |
 | **Baritone 本体** | `<REPO>\bridge\libs\baritone-api-fabric-1.15.0-9-gd93f1582.jar` —— **不用去别处找，就是它**（sha256 以 `86d06fce44e8` 开头）。bridge 对它**精确匹配**，换成别的版本会报 `Incompatible mods found` |
-| **Fabric API** | 自己去下（要跟 MC 版本匹配，例如 `fabric-api-0.161.0+26.2.jar`）|
+| **Fabric API** | `<REPO>\bridge\libs\fabric-api-0.161.0+26.2.jar` —— **随仓库提供**（MC 26.2 匹配版本，sha256 `e5b858ceb132…`），不用自己下 |
 | **bridge** | §3.2 编译出来的 `<REPO>\bridge\build\libs\baritone-api-bridge-1.0.40.jar` |
 
 ```powershell
 $mods = "<MC_GAME_DIR>\versions\<MC_VERSION>\mods"
 Copy-Item "<REPO>\bridge\libs\baritone-api-fabric-1.15.0-9-gd93f1582.jar" $mods -Force
+Copy-Item "<REPO>\bridge\libs\fabric-api-0.161.0+26.2.jar" $mods -Force
 Copy-Item "<REPO>\bridge\build\libs\baritone-api-bridge-1.0.40.jar" $mods -Force
-# Fabric API 自己放进去
 
 Get-ChildItem $mods -Filter *.jar | Select-Object Name   # 三个都在才算完
 ```

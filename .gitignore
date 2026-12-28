@@ -437,6 +437,7 @@ bin/
 *.jar
 !bridge/gradle/wrapper/gradle-wrapper.jar
 !bridge/libs/baritone-api-fabric-1.15.0-9-gd93f1582.jar
+!bridge/libs/fabric-api-0.161.0+26.2.jar
 
 # Ignore the embedded baritone source tree
 baritone_src/

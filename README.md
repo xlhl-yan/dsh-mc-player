@@ -232,7 +232,7 @@ Set-Location bridge
 **Baritone 本体不用去别处找 —— 就在本仓库 `bridge/libs/` 里**：`baritone-api-fabric-1.15.0-9-gd93f1582.jar`
 （来自上游 [`d93f1582`](https://github.com/cabaletta/baritone/commit/d93f1582)，LGPL-3.0）。它**一个文件两用**
 ——既是编译期依赖，**也是要装进 mods 的 Baritone 本体**。bridge 对它是**精确匹配**，换成别的版本会在启动时报
-`Incompatible mods found`。**Fabric API 要自己下**（跟 MC 版本匹配，如 `fabric-api-0.161.0+26.2.jar`）。
+`Incompatible mods found`。**Fabric API 也在本仓库 `bridge/libs/` 里**：`fabric-api-0.161.0+26.2.jar`（与 MC 26.2 匹配的版本，SHA-256 `e5b858ce…`），不用自己去下，避免下错版本。
 
 ### 3. 端口（单客户端 / 多客户端）
 
