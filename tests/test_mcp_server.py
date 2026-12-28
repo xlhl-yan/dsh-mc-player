@@ -581,24 +581,26 @@ def test_hold_item_swallows_bridge_errors():
 
 
 def test_escape_stuck_finds_nearest_log_mines_and_cancels(mock_request_context, mock_client):
-    """卡死脱困：找最近木头 → mine_quantity 砍树 → 位置移动判定脱困成功 → cancel。"""
+    """卡死脱困：找最近木头 → mine_quantity 砍树 → block_break 硬证据 → cancel。"""
     server = create_mcp_server(BridgeConfig())
     tool = server._tool_manager._tools["escape_stuck"].fn
 
     calls = []
-    state_reads = {"n": 0}
+    reads = {"n": 0}
 
     def fake_dispatch(name, params=None):
         calls.append((name, dict(params or {})))
         if name == "find_blocks":
             return {"found": [{"x": 10, "y": 64, "z": 10, "block": "minecraft:oak_log", "distance": 5.0}], "count": 1}
         if name == "get_state":
-            state_reads["n"] += 1
-            if state_reads["n"] == 1:
-                return {"position": {"x": 0, "y": 64, "z": 0}, "is_pathing": False, "path_available": False}
-            return {"position": {"x": 2, "y": 64, "z": 0}, "is_pathing": True, "path_available": True}
+            return {"position": {"x": 0, "y": 64, "z": 0}, "is_pathing": False, "path_available": False}
         if name == "get_inventory":
             return {"inventory": []}
+        if name == "get_events":
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return {"events": [], "latest_seq": 100}
+            return {"events": [{"type": "block_break", "data": {"block_type": "minecraft:oak_log"}}], "latest_seq": 101}
         if name == "equip_best_tool":
             return {"equipped": True}
         return {}
@@ -620,11 +622,44 @@ def test_escape_stuck_finds_nearest_log_mines_and_cancels(mock_request_context, 
     assert "oak_log" in find_call[1]["blocks"]
 
 
-def test_escape_stuck_times_out_and_cancels(mock_request_context, mock_client):
-    """一直不动 → 判定脱困失败，但仍然 cancel 掉砍树指令。"""
+def test_escape_stuck_inventory_increase_is_success(mock_request_context, mock_client):
+    """背包里木头掉落增加也算硬证据。"""
     server = create_mcp_server(BridgeConfig())
     tool = server._tool_manager._tools["escape_stuck"].fn
+    calls = []
+    inv_reads = {"n": 0}
 
+    def fake_dispatch(name, params=None):
+        calls.append((name, dict(params or {})))
+        if name == "find_blocks":
+            return {"found": [{"x": 10, "y": 64, "z": 10, "block": "minecraft:spruce_log", "distance": 5.0}], "count": 1}
+        if name == "get_inventory":
+            inv_reads["n"] += 1
+            # mine_quantity 内部先读一次（before），escape_stuck 再读起始值（start_inv）；
+            # 第 3 次起才是轮询里看到的“增加了”。
+            if inv_reads["n"] <= 2:
+                return {"inventory": []}
+            return {"inventory": [{"id": "minecraft:spruce_log", "count": 1}]}
+        if name == "get_events":
+            return {"events": [], "latest_seq": 100}
+        if name == "equip_best_tool":
+            return {"equipped": True}
+        return {}
+
+    mock_client.transport = Mock()
+    mock_client.transport.dispatch.side_effect = fake_dispatch
+    mock_client.command = Mock()
+
+    result = tool(mock_request_context, timeout_s=1.0, poll_interval_s=0.1)
+    assert result["脱困成功"] is True
+    assert result["block"] == "spruce_log"
+    assert "cancel" in [c[0] for c in calls]
+
+
+def test_escape_stuck_position_change_alone_is_not_success(mock_request_context, mock_client):
+    """只移动/刚开始寻路不算成功（避免刚开始寻路就被中断）。"""
+    server = create_mcp_server(BridgeConfig())
+    tool = server._tool_manager._tools["escape_stuck"].fn
     calls = []
 
     def fake_dispatch(name, params=None):
@@ -632,9 +667,11 @@ def test_escape_stuck_times_out_and_cancels(mock_request_context, mock_client):
         if name == "find_blocks":
             return {"found": [{"x": 10, "y": 64, "z": 10, "block": "minecraft:birch_log", "distance": 5.0}], "count": 1}
         if name == "get_state":
-            return {"position": {"x": 0, "y": 64, "z": 0}, "is_pathing": False, "path_available": False}
+            return {"position": {"x": 9, "y": 64, "z": 0}, "is_pathing": True, "path_available": True}
         if name == "get_inventory":
             return {"inventory": []}
+        if name == "get_events":
+            return {"events": [], "latest_seq": 100}
         if name == "equip_best_tool":
             return {"equipped": True}
         return {}
@@ -644,9 +681,5 @@ def test_escape_stuck_times_out_and_cancels(mock_request_context, mock_client):
     mock_client.command = Mock()
 
     result = tool(mock_request_context, timeout_s=0.3, poll_interval_s=0.1)
-
     assert result["脱困成功"] is False
     assert "cancel" in [c[0] for c in calls]
-
-
-

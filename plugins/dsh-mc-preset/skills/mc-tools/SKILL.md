@@ -89,9 +89,10 @@ set_combat_mode(mode)        切模式，mode 只能是 "auto" 或 "manual"
 
 ```
 escape_stuck(block_type="", timeout_s=10)
-    卡死脱困：找最近的木头 → 调 mine_quantity 砍树 → 确认真的在砍树
-    （位置移动 / 开始寻路 / 背包木头增加）就 cancel 并返回 {脱困成功: true}；
-    超时返回 {脱困成功: false}。block_type 留空 = 自动找最近的原木。
+    卡死脱困：找最近的木头 → 调 mine_quantity 砍树 → 只认硬证据（block_break 事件里
+    有原木被破坏，或背包里木头掉落增加）→ 确认后 cancel 并返回 {脱困成功: true}；
+    超时返回 {脱困成功: false}。位置移动/刚开始寻路不算成功。
+    block_type 留空 = 自动找最近的原木。
 ```
 
 ## 移动物品 / 容器

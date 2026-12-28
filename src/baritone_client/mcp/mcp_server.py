@@ -2287,9 +2287,10 @@ def create_mcp_server(config: BridgeConfig) -> FastMCP:
         """卡死脱困：找最近的木头 → 用 mine_quantity 砍它 → 确认真的在砍树就取消并返回脱困成功。
 
         角色卡死不动时调用。本函数不自己走路/挖方块：先在游戏内找最近的木头（原木），
-        再调用已有工具 mine_quantity 去砍它；监听是否真的在砍树（位置移动 / 开始寻路 /
-        木头掉落增加），一旦确认就中断砍树指令并返回 {"脱困成功": True}。
-        超时仍未确认则同样取消砍树，返回 {"脱困成功": False}。
+        再调用已有工具 mine_quantity 去砍它；只认硬证据：block_break 事件里有原木被破坏，
+        或背包里该木头的掉落数量增加。一旦确认就中断砍树指令并返回 {"脱困成功": True}。
+        超时仍未确认则同样取消砍树，返回 {"脱困成功": False}。位置移动/开始寻路不算数
+        （刚开始寻路就中断会把砍树打断）。
 
         Args:
             block_type: 可选；指定要砍的方块（如 oak_log）。留空 = 自动找最近的原木。
@@ -2322,13 +2323,6 @@ def create_mcp_server(config: BridgeConfig) -> FastMCP:
         if not isinstance(started, dict) or not started.get("started"):
             return {"脱困成功": False, "原因": "mine_quantity 没能启动砍树", "block": block, "detail": started}
 
-        def _pos(state: Dict[str, Any]) -> Optional[tuple]:
-            pos = (state or {}).get("position") or {}
-            try:
-                return (float(pos["x"]), float(pos["y"]), float(pos["z"]))
-            except Exception:
-                return None
-
         def _count_logs(inv: Dict[str, Any]) -> int:
             drops = set(_block_drops(block))
             total = 0
@@ -2338,57 +2332,62 @@ def create_mcp_server(config: BridgeConfig) -> FastMCP:
                     total += int(entry.get("count") or 0)
             return total
 
-        def _get_state(client):
-            return client.transport.dispatch("get_state", {}) or {}
-
         def _get_inventory(client):
             return client.transport.dispatch("get_inventory", {}) or {}
 
+        def _get_events_after(client, cursor: int, limit: int = 50):
+            return client.transport.dispatch(
+                "get_events", {"after_seq": cursor, "type": "block_break", "limit": limit}
+            ) or {}
+
+        # 起始游标（只看之后的新 block_break 事件）与起始木头数量
         try:
-            start_state = _call_bridge(ctx, "escape_stuck/get_state", _get_state)
+            probe = _call_bridge(ctx, "escape_stuck/get_events_probe", lambda c: _get_events_after(c, 0, 1))
+            cursor = int((probe or {}).get("latest_seq") or 0)
         except Exception:
-            start_state = {}
-        start_pos = _pos(start_state)
-        start_pathing = bool((start_state or {}).get("is_pathing")) and bool((start_state or {}).get("path_available"))
+            cursor = 0
         try:
             start_inv = _call_bridge(ctx, "escape_stuck/get_inventory", _get_inventory)
         except Exception:
             start_inv = {}
         start_count = _count_logs(start_inv)
 
+        log_set = set(log_types)
         deadline = time.time() + max(1.0, float(timeout_s or 10.0))
         interval = max(0.1, float(poll_interval_s or 0.5))
         escaped = False
-        reason = "超时未确认在砍树"
+        reason = "超时未确认在砍树（既没有 block_break 事件，背包木头也没增加）"
         while time.time() < deadline:
             time.sleep(interval)
+            # 硬证据 1：block_break 事件里有原木被破坏
             try:
-                st = _call_bridge(ctx, "escape_stuck/get_state", _get_state)
+                ev = _call_bridge(ctx, "escape_stuck/get_events", lambda c: _get_events_after(c, cursor))
+                events = (ev or {}).get("events") or []
+                latest = int((ev or {}).get("latest_seq") or cursor)
+                for event in events:
+                    data = (event or {}).get("data") or {}
+                    bt = str(data.get("block_type") or "").replace("minecraft:", "")
+                    if bt in log_set or bt == block:
+                        escaped = True
+                        reason = "block_break 事件：%s 被破坏" % bt
+                        break
+                if latest > cursor:
+                    cursor = latest
+                if escaped:
+                    break
             except Exception:
-                continue
-            p = _pos(st)
-            moved = False
-            if start_pos and p:
-                moved = ((p[0] - start_pos[0]) ** 2 + (p[1] - start_pos[1]) ** 2 + (p[2] - start_pos[2]) ** 2) ** 0.5 > 0.35
-            pathing_now = bool(st.get("is_pathing")) and bool(st.get("path_available"))
-            if moved:
-                escaped = True
-                reason = "角色位置发生变化（在移动/砍树）"
-                break
-            if pathing_now and not start_pathing:
-                escaped = True
-                reason = "Baritone 开始寻路（在走向树）"
-                break
+                pass
+            # 硬证据 2：背包里木头掉落增加
             try:
                 inv = _call_bridge(ctx, "escape_stuck/get_inventory", _get_inventory)
                 if _count_logs(inv) > start_count:
                     escaped = True
-                    reason = "背包木头增加（已在砍树）"
+                    reason = "背包木头增加（真的砍到了）"
                     break
             except Exception:
                 pass
 
-        # ③ 中断砍树指令
+        # ③ 中断砍树指令（成功和超时都取消）
         try:
             _call_bridge(ctx, "escape_stuck/cancel", lambda client: client.transport.dispatch("cancel", {}))
         except Exception:
