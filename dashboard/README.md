@@ -1,4 +1,4 @@
-# mcbaratone dashboard
+# dsh-mc-player dashboard
 
 This React/Vite frontend visualizes controller and bridge observations such as
 phase, health, hunger, position, failures, and inventory. It is retained as a

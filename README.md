@@ -1,6 +1,6 @@
-# mcbaratone（DSH 陪玩适配版）
+# dsh-mc-player（DSH 陪玩适配版）
 
-> **这是 [jhwodchuck/mcbaratone](https://github.com/jhwodchuck/mcbaratone) 的个人 fork。**
+> **这是 [jhwodchuck/mcbaratone](https://github.com/jhwodchuck/mcbaratone) 的个人 fork（本仓库：`dsh-mc-player`）。**
 >
 > 上游的目标是「无干预从出生点打到末影龙」；本 fork 改成 **让 DeepSeek Harness（DSH）里的 AI 陪我玩 Minecraft** ——
 > 我在游戏里打字它能听见，能跟着我跑、帮我挖矿打怪，偶尔还会主动开口聊天。
@@ -9,7 +9,7 @@
 >
 > ---
 >
-> **English:** A personal fork of [jhwodchuck/mcbaratone](https://github.com/jhwodchuck/mcbaratone).
+> **English:** A personal fork of [jhwodchuck/mcbaratone](https://github.com/jhwodchuck/mcbaratone), published as `dsh-mc-player`.
 > Upstream aims at an unattended, no-cheat run from world spawn to the Ender Dragon; this fork retargets it so a
 > **DeepSeek Harness (DSH) agent plays Minecraft _with_ you** — it hears what you type in game chat, follows you
 > around, mines and fights on request, and occasionally speaks up on its own.

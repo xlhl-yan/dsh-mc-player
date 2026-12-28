@@ -1,6 +1,6 @@
 # Repository guidance
 
-This is the public source repository for `mcbaratone`. Keep public source and
+This is the public source repository for `dsh-mc-player` (a personal fork of `mcbaratone`). Keep public source and
 private runtime operations separate.
 
 ## Working agreement
