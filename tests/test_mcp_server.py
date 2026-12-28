@@ -580,4 +580,73 @@ def test_hold_item_swallows_bridge_errors():
     assert "bridge down" in result["reason"]
 
 
+def test_escape_stuck_finds_nearest_log_mines_and_cancels(mock_request_context, mock_client):
+    """卡死脱困：找最近木头 → mine_quantity 砍树 → 位置移动判定脱困成功 → cancel。"""
+    server = create_mcp_server(BridgeConfig())
+    tool = server._tool_manager._tools["escape_stuck"].fn
+
+    calls = []
+    state_reads = {"n": 0}
+
+    def fake_dispatch(name, params=None):
+        calls.append((name, dict(params or {})))
+        if name == "find_blocks":
+            return {"found": [{"x": 10, "y": 64, "z": 10, "block": "minecraft:oak_log", "distance": 5.0}], "count": 1}
+        if name == "get_state":
+            state_reads["n"] += 1
+            if state_reads["n"] == 1:
+                return {"position": {"x": 0, "y": 64, "z": 0}, "is_pathing": False, "path_available": False}
+            return {"position": {"x": 2, "y": 64, "z": 0}, "is_pathing": True, "path_available": True}
+        if name == "get_inventory":
+            return {"inventory": []}
+        if name == "equip_best_tool":
+            return {"equipped": True}
+        return {}
+
+    mock_client.transport = Mock()
+    mock_client.transport.dispatch.side_effect = fake_dispatch
+    mock_client.command = Mock()
+
+    result = tool(mock_request_context, timeout_s=1.0, poll_interval_s=0.1)
+
+    assert result["脱困成功"] is True
+    assert result["block"] == "oak_log"
+    names = [c[0] for c in calls]
+    assert "find_blocks" in names
+    assert "cancel" in names
+    assert mock_client.command.run.called
+    assert "mine oak_log" in mock_client.command.run.call_args[0][0]
+    find_call = next(c for c in calls if c[0] == "find_blocks")
+    assert "oak_log" in find_call[1]["blocks"]
+
+
+def test_escape_stuck_times_out_and_cancels(mock_request_context, mock_client):
+    """一直不动 → 判定脱困失败，但仍然 cancel 掉砍树指令。"""
+    server = create_mcp_server(BridgeConfig())
+    tool = server._tool_manager._tools["escape_stuck"].fn
+
+    calls = []
+
+    def fake_dispatch(name, params=None):
+        calls.append((name, dict(params or {})))
+        if name == "find_blocks":
+            return {"found": [{"x": 10, "y": 64, "z": 10, "block": "minecraft:birch_log", "distance": 5.0}], "count": 1}
+        if name == "get_state":
+            return {"position": {"x": 0, "y": 64, "z": 0}, "is_pathing": False, "path_available": False}
+        if name == "get_inventory":
+            return {"inventory": []}
+        if name == "equip_best_tool":
+            return {"equipped": True}
+        return {}
+
+    mock_client.transport = Mock()
+    mock_client.transport.dispatch.side_effect = fake_dispatch
+    mock_client.command = Mock()
+
+    result = tool(mock_request_context, timeout_s=0.3, poll_interval_s=0.1)
+
+    assert result["脱困成功"] is False
+    assert "cancel" in [c[0] for c in calls]
+
+
 

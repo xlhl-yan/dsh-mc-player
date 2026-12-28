@@ -85,6 +85,15 @@ set_combat_mode(mode)        切模式，mode 只能是 "auto" 或 "manual"
 - `auto` 不会替你决定**打谁**，只对"正在打你的怪物"做反应；目标选择和后续行动仍是你的。
 - 在玩家基地附近用 `auto` 要当心：血低时会自动撤离，可能跑丢。
 
+## 卡死脱困
+
+```
+escape_stuck(block_type="", timeout_s=10)
+    卡死脱困：找最近的木头 → 调 mine_quantity 砍树 → 确认真的在砍树
+    （位置移动 / 开始寻路 / 背包木头增加）就 cancel 并返回 {脱困成功: true}；
+    超时返回 {脱困成功: false}。block_type 留空 = 自动找最近的原木。
+```
+
 ## 移动物品 / 容器
 
 ```
